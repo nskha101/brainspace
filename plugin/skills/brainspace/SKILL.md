@@ -81,7 +81,7 @@ Ask the user before promoting unless they told you to share it. Promoting publis
 
 ## Deleting
 
-`delete` moves things to the trash. `trash_list` and `trash_restore` bring them back. In `/team`, admins can delete anything. Members can delete what they created, and a folder only when they created everything inside it. Entries from `list` carry `canDelete`. If you're a member and someone else's file should go away, move it to `/team/archive/` or tell the user an admin needs to delete it.
+`delete` moves things to the trash. `trash_list` and `trash_restore` bring them back. In `/team`, admins can delete anything. Members can delete what they created, and a folder only when they created everything inside it. If you're a member and someone else's file should go away, move it to `/team/archive/` or tell the user an admin needs to delete it.
 
 ## Roles
 
