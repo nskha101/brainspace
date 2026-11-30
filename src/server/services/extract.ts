@@ -95,7 +95,7 @@ export async function runExtraction(msg: ExtractMessage) {
 
   const key = await contextDevKeyFor(n.workspaceId)
   if (!key) {
-    await setStatus(n.id, 'failed', 'Text extraction needs Context.dev. Connect it with an API key under Connections.')
+    await setStatus(n.id, 'failed', 'Text extraction needs Context.dev. Connect it under Connections.')
     return { skipped: true as const }
   }
   const obj = await getEnv().FILES.get(n.r2Key)

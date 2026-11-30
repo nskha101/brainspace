@@ -7,6 +7,9 @@ export type AppEnv = Env & {
   GOOGLE_CLIENT_SECRET?: string
   RESEND_API_KEY?: string
   CONTEXT_DEV_API_KEY?: string
+  /** Brainspace's Context.dev OAuth app, for "Sign in with Context.dev" on the Context.dev connection. */
+  CONTEXT_DEV_OAUTH_CLIENT_ID?: string
+  CONTEXT_DEV_OAUTH_CLIENT_SECRET?: string
   /** Comma-separated email domains allowed to sign in. Unset lets anyone in. */
   ALLOWED_EMAIL_DOMAINS?: string
   /** Bot token and channel (or user ID, for a DM) for new sign-up and blocked sign-in alerts. */

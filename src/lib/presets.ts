@@ -114,7 +114,7 @@ export const PRESETS: ConnectionPreset[] = [
     slug: 'context',
     type: 'mcp',
     url: 'https://mcp.context.dev/mcp',
-    authType: 'bearer',
+    authType: 'oauth',
     altAuthType: 'bearer',
     domain: 'context.dev',
     description: 'Web search, scraping, crawling, brand data (logos, colors, fonts) and company enrichment.',

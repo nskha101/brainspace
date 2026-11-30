@@ -57,7 +57,9 @@ File IDs and Drive or Docs links both work wherever a tool takes `fileId` or `fo
 
 ## Context.dev also powers document text
 
-Connecting Context.dev with an API key (`{ presetId: "context-dev", token: "..." }`) also turns on text extraction for uploaded PDFs, Word, PowerPoint and Excel files, so agents can read and search inside them.
+Context.dev connects two ways. `{ presetId: "context-dev" }` returns an `authorizeUrl` where the user signs in with their Context.dev account, and calls then spend that account's credits. `{ presetId: "context-dev", token: "ctxt_..." }` uses an API key instead.
+
+Either way, a connection the team shares also turns on text extraction for uploaded PDFs, Word, PowerPoint and Excel files, so agents can read and search inside them.
 
 ## Who can use it
 

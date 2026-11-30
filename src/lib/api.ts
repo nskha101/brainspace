@@ -508,6 +508,7 @@ export const connectionsFn = createServerFn({ method: 'GET' }).handler(() =>
       role: a.role,
       callbackUrl: c.callbackUrl(),
       slackAppReady: c.slackAppReady(),
+      contextDevAppReady: c.contextDevAppReady(),
       slackAccount: await (await import('../server/services/slack-account')).accountStatus(a),
     }
   }),

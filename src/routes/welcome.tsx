@@ -403,6 +403,7 @@ function ToolsStep({ conns, offerSetup }: { conns: Conns; offerSetup: boolean })
           preset={adding}
           callbackUrl={conns.callbackUrl}
           slackAppReady={conns.slackAppReady}
+          contextDevAppReady={conns.contextDevAppReady}
           returnTo={returnTo}
           onClose={() => setAdding(null)}
         />

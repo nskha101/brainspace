@@ -471,12 +471,12 @@ async function readContent(c: Ctx, a: Obj) {
   const ext = PARSE_EXT[mime] ?? (String(f.name).match(/\.([a-z0-9]+)$/i)?.[1]?.toLowerCase() ?? '')
   if (Object.values(PARSE_EXT).includes(ext)) {
     if (!c.parse) {
-      throw invalid(`Brainspace can't read ${ext.toUpperCase()} files without a file parser.`, 'Add a Context.dev connection with an API key to read PDFs and Office files.')
+      throw invalid(`Brainspace can't read ${ext.toUpperCase()} files without a file parser.`, 'Add a Context.dev connection the team shares to read PDFs and Office files.')
     }
     const bytes = await download(c, f, PARSE_DOWNLOAD_LIMIT)
     const md = await c.parse(bytes, ext, mime)
     if (md === null) {
-      throw invalid(`Brainspace can't read ${ext.toUpperCase()} files without a file parser.`, 'Add a Context.dev connection with an API key to read PDFs and Office files.')
+      throw invalid(`Brainspace can't read ${ext.toUpperCase()} files without a file parser.`, 'Add a Context.dev connection the team shares to read PDFs and Office files.')
     }
     return { ...base, format: 'markdown', text: md }
   }

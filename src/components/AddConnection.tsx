@@ -38,23 +38,26 @@ export function AddConnection({
   preset,
   callbackUrl,
   slackAppReady,
+  contextDevAppReady,
   onClose,
   returnTo,
 }: {
   preset: ConnectionPreset
   callbackUrl: string
   slackAppReady: boolean
+  contextDevAppReady: boolean
   onClose: () => void
   returnTo?: string
 }) {
   const router = useRouter()
   const custom = preset.id === 'custom-mcp' || preset.id === 'custom-http'
   const slack = preset.type === 'slack'
+  const contextDev = preset.id === 'context-dev'
   const [name, setName] = useState(custom ? '' : preset.name)
   const [slug, setSlug] = useState(preset.slug)
   const [url, setUrl] = useState(preset.url)
-  // Without a Slack app on this server, Slack can only connect with a bot token.
-  const [authType, setAuthType] = useState(slack && !slackAppReady ? 'bearer' : preset.authType)
+  // Without a Slack or Context.dev app on this server, those can only connect with a token.
+  const [authType, setAuthType] = useState((slack && !slackAppReady) || (contextDev && !contextDevAppReady) ? 'bearer' : preset.authType)
   const [fields, setFields] = useState<Record<string, string>>({})
   const [headerName, setHeaderName] = useState('Authorization')
   const [headerValue, setHeaderValue] = useState('')
@@ -107,7 +110,7 @@ export function AddConnection({
         <>
           <Button onClick={onClose}>Cancel</Button>
           <Button variant="primary" onClick={submit} loading={busy}>
-            {authType === 'oauth' ? (slack ? 'Add to Slack' : 'Continue to sign in') : 'Connect'}
+            {authType === 'oauth' ? (slack ? 'Add to Slack' : contextDev ? 'Sign in with Context.dev' : 'Continue to sign in') : 'Connect'}
           </Button>
         </>
       }
@@ -132,6 +135,21 @@ export function AddConnection({
                 {authType === 'oauth' ? 'Use a bot token instead' : 'Use Add to Slack instead'}
               </button>
             )}
+          </div>
+        )}
+        {contextDev && contextDevAppReady && (
+          <div className="space-y-2 rounded-md bg-paper px-3 py-2.5 text-[13px] text-ink-2">
+            {authType === 'oauth' ? (
+              <p>
+                Context.dev asks you to pick a workspace and approve Brainspace. Searches, scrapes and file parsing then use that
+                workspace's credits. You can disconnect at any time, here or in Context.dev.
+              </p>
+            ) : (
+              <p>Paste an API key from the Context.dev dashboard. Calls use the credits of the workspace the key belongs to.</p>
+            )}
+            <button className="text-brand-ink hover:underline" onClick={() => setAuthType(authType === 'oauth' ? 'bearer' : 'oauth')}>
+              {authType === 'oauth' ? 'Use an API key instead' : 'Sign in with Context.dev instead'}
+            </button>
           </div>
         )}
         {(custom || preset.needsOAuthClient) && (

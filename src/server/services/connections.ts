@@ -54,6 +54,13 @@ import {
   runDriveTool,
   type GoogleTokens,
 } from './gdrive'
+import {
+  contextDevAuthorizeUrl,
+  exchangeContextDevCode,
+  refreshContextDevToken,
+  revokeContextDevToken,
+  type ContextDevTokens,
+} from './contextdev'
 
 type ConnRow = typeof connection.$inferSelect
 
@@ -75,6 +82,11 @@ type CredentialData = {
   /** Who started a pending Google sign-in, and when. Only they can finish it, within an hour. */
   googleAuthBy?: string
   googleAuthAt?: number
+  /** Context.dev sign-in: the tokens, and whose account pays for the calls. */
+  contextDev?: ContextDevTokens
+  /** Who started a pending Context.dev sign-in, and when. Only they can finish it, within an hour. */
+  contextAuthBy?: string
+  contextAuthAt?: number
 }
 
 const TOOLS_TTL_MS = 1000 * 60 * 60 * 6
@@ -453,6 +465,7 @@ export async function addConnection(actor: Actor, input: ConnectionInput) {
       throw invalid('Slack connects with Add to Slack (authType "oauth") or a bot token (authType "bearer").')
     }
   }
+  if (preset?.id === 'context-dev' && authType === 'oauth' && !(await contextDevClient(oauthClient))) throw contextDevAppMissing()
   if (type === 'gdrive' && (authType !== 'oauth' || !oauthClient || !input.oauthClientSecret)) {
     throw invalid('Google Drive needs the client ID and secret of a Google OAuth client.', `${presetById('google-drive')?.setup ?? ''} Redirect URL: ${callbackUrl()}`.trim())
   }
@@ -567,7 +580,11 @@ export async function updateConnection(actor: Actor, idOrSlug: string, input: Co
     const headers: Record<string, string> = { ...(input.headers ?? {}) }
     if (input.token) headers.Authorization = `Bearer ${input.token.replace(/^Bearer\s+/i, '')}`
     await saveCredential(conn, '', { headers })
-    await db.update(connection).set({ status: 'active', statusMessage: null }).where(eq(connection.id, conn.id))
+    // A pasted key replaces a Context.dev sign-in.
+    await db
+      .update(connection)
+      .set({ status: 'active', statusMessage: null, ...(isContextDevOAuth(conn) ? { authType: 'bearer' as const } : {}) })
+      .where(eq(connection.id, conn.id))
   }
   await logActivity(actor, 'connection_update', { details: { slug: conn.slug, fields: Object.keys(input) } })
   const fresh = await requireConn(actor, conn.id)
@@ -582,7 +599,15 @@ export async function removeConnection(actor: Actor, idOrSlug: string) {
   const conn = await requireConn(actor, idOrSlug)
   // Slack connections aren't revoked in Slack: one Slack workspace's installs of the app share a
   // bot token, so revoking it here could cut off other connections using the same token.
+  const signedIn = isContextDevOAuth(conn)
+    ? await getDb().select().from(connectionCredential).where(eq(connectionCredential.connectionId, conn.id))
+    : []
   await getDb().delete(connection).where(eq(connection.id, conn.id))
+  // Disconnect on Context.dev's side too, so Brainspace drops off the person's list of connected apps.
+  for (const row of signedIn) {
+    const token = (await decryptJson<CredentialData>(row.data))?.contextDev?.refreshToken
+    if (token) background(revokeContextDevToken(token))
+  }
   await logActivity(actor, 'connection_remove', { details: { name: conn.name, slug: conn.slug } })
   return { removed: conn.slug }
 }
@@ -596,6 +621,7 @@ export async function startOAuth(actor: Actor, connOrId: ConnRow | string) {
   if (conn.credentialMode === 'shared') await requireCredentialEditor(actor, conn)
   if (conn.type === 'slack') return startSlackInstall(actor, conn)
   if (conn.type === 'gdrive') return startGoogleAuth(actor, conn)
+  if (isContextDevOAuth(conn)) return startContextDevAuth(actor, conn)
   if (conn.authType !== 'oauth') throw invalid(`${conn.name} doesn't use OAuth.`)
   if (conn.credentialMode === 'shared') requireRole(actor, 'member', 'authorize shared connections')
   const key = credentialKey(conn, actor.userId)
@@ -626,6 +652,7 @@ export async function finishOAuth(state: string, code: string, opts: { userId?: 
   if (!conn) throw notFound('Connection')
   if (conn.type === 'slack') return finishSlackInstall(conn, cred.data, code, opts.userId)
   if (conn.type === 'gdrive') return finishGoogleAuth(conn, cred, code, opts.userId)
+  if (isContextDevOAuth(conn)) return finishContextDevAuth(conn, cred, code, opts.userId)
   const provider = await makeProvider(conn, cred.userId)
   await mcpAuth(provider, { serverUrl: conn.url, authorizationCode: code, iss: opts.iss, scope: conn.oauthScope ?? undefined })
   await db
@@ -855,6 +882,114 @@ async function callDrive(actor: Actor, conn: ConnRow, tool: string, args: Record
   return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }], structuredContent: result }
 }
 
+// ---------------------------------------------------------------------------
+// Context.dev: its MCP server, signed in through Brainspace's Context.dev OAuth
+// app (./contextdev.ts) so calls spend the credits of whoever signed in. The
+// token it gets also works on Context.dev's REST API, which parses files.
+
+function isContextDevOAuth(conn: ConnRow) {
+  return conn.presetId === 'context-dev' && conn.authType === 'oauth'
+}
+
+/** The Context.dev OAuth app to sign in with: the connection's own, or this server's (CONTEXT_DEV_OAUTH_CLIENT_ID / _SECRET). */
+async function contextDevClient(encryptedClient: string | null) {
+  const own = await decryptJson<{ clientId: string; clientSecret?: string }>(encryptedClient)
+  if (own?.clientId) return own
+  const env = getEnv()
+  return env.CONTEXT_DEV_OAUTH_CLIENT_ID ? { clientId: env.CONTEXT_DEV_OAUTH_CLIENT_ID, clientSecret: env.CONTEXT_DEV_OAUTH_CLIENT_SECRET } : undefined
+}
+
+/** Whether "Sign in with Context.dev" works on this server without bringing your own OAuth app. */
+export function contextDevAppReady() {
+  return !!getEnv().CONTEXT_DEV_OAUTH_CLIENT_ID
+}
+
+function contextDevAppMissing() {
+  return invalid(
+    "This Brainspace server doesn't have a Context.dev OAuth app set up, so signing in with Context.dev isn't available.",
+    'Connect with an API key instead (authType "bearer", token "ctxt_..."), or pass oauthClientId and oauthClientSecret from your own Context.dev OAuth app.',
+  )
+}
+
+async function startContextDevAuth(actor: Actor, conn: ConnRow) {
+  if (conn.credentialMode === 'shared') requireRole(actor, 'member', "connect the team's Context.dev account")
+  const client = await contextDevClient(conn.oauthClient)
+  if (!client) throw contextDevAppMissing()
+  const key = credentialKey(conn, actor.userId)
+  const state = randomToken(24)
+  const codeVerifier = randomToken(48)
+  // Keep the current tokens, if any, so calls keep working until the new sign-in lands.
+  const { data } = await loadCredential(conn, key)
+  await saveCredential(conn, key, { ...data, codeVerifier, contextAuthBy: actor.userId, contextAuthAt: Date.now() }, state)
+  return contextDevAuthorizeUrl(client, {
+    redirectUri: callbackUrl(),
+    state,
+    codeVerifier,
+    scope: conn.oauthScope ?? undefined,
+    logoUri: `${appUrl()}/icon.svg`,
+  })
+}
+
+async function finishContextDevAuth(conn: ConnRow, cred: typeof connectionCredential.$inferSelect, code: string, userId: string | undefined) {
+  // Tie the sign-in to the browser that started it, so a link can't be passed to
+  // someone else to put their Context.dev credits behind this connection.
+  const pending = (await decryptJson<CredentialData>(cred.data)) ?? {}
+  if (!userId || userId !== pending.contextAuthBy) {
+    throw forbidden('Finish connecting Context.dev in the browser where you started, signed in to Brainspace as the same person.')
+  }
+  if (!pending.contextAuthAt || Date.now() - pending.contextAuthAt > 60 * 60 * 1000 || !pending.codeVerifier) {
+    throw invalid('This Context.dev sign-in link expired. Start again from Connections.')
+  }
+  const [m] = await getDb()
+    .select({ role: member.role })
+    .from(member)
+    .where(and(eq(member.workspaceId, conn.workspaceId), eq(member.userId, userId)))
+  if (!m) throw forbidden("You're no longer a member of this Brainspace workspace.")
+  if (conn.credentialMode === 'shared' && ROLE_RANK[m.role] < ROLE_RANK.member) {
+    throw forbidden("Only members and admins can connect the team's Context.dev account.")
+  }
+  const client = await contextDevClient(conn.oauthClient)
+  if (!client) throw contextDevAppMissing()
+  const tokens = await exchangeContextDevCode(client, { code, codeVerifier: pending.codeVerifier, redirectUri: callbackUrl() })
+  await saveCredential(conn, cred.userId, { contextDev: tokens }, null)
+  // The account it replaces, if any, no longer backs this connection.
+  const old = pending.contextDev?.refreshToken
+  if (old) background(revokeContextDevToken(old))
+  if (conn.credentialMode === 'shared') await markStatus(conn, 'active', null)
+  background(fetchTools(conn, cred.userId).then((fetched) => cacheTools(conn, fetched)))
+  return { connectionId: conn.id, workspaceId: conn.workspaceId, name: tokens.email ? `${conn.name} (${tokens.email})` : conn.name }
+}
+
+/** A working access token for this person's (or the team's) Context.dev account, renewed when it's about to expire. */
+async function contextDevToken(conn: ConnRow, key: string) {
+  const { data } = await loadCredential(conn, key)
+  const t = data.contextDev
+  if (!t?.accessToken) {
+    throw new AppError('unauthorized', conn.credentialMode === 'per_user' ? `You haven't connected your Context.dev account yet.` : `${conn.name} isn't signed in to Context.dev yet.`, {
+      hint: reauthHint(conn),
+    })
+  }
+  if (t.expiresAt - Date.now() > 60_000) return t.accessToken
+  if (!t.refreshToken) throw new AppError('unauthorized', 'The Context.dev sign-in expired.', { hint: reauthHint(conn) })
+  const client = await contextDevClient(conn.oauthClient)
+  if (!client) throw contextDevAppMissing()
+  try {
+    const next = await refreshContextDevToken(client, t.refreshToken, reauthHint(conn))
+    // Re-read before saving: the handshake cache lives in the same row.
+    const { data: now } = await loadCredential(conn, key)
+    await saveCredential(conn, key, { ...now, contextDev: { ...t, ...next } })
+    return next.accessToken
+  } catch (err) {
+    // Each refresh replaces the refresh token, so two calls renewing at once can
+    // leave one holding a dead token. The other's result is already saved: use it.
+    const { data: now } = await loadCredential(conn, key)
+    if (now.contextDev?.accessToken && now.contextDev.refreshToken !== t.refreshToken && now.contextDev.expiresAt - Date.now() > 60_000) {
+      return now.contextDev.accessToken
+    }
+    throw err
+  }
+}
+
 /** Tools defined by Brainspace itself rather than listed by an upstream server. */
 function builtinTools(conn: ConnRow): CachedTool[] | null {
   if (conn.type === 'http') return httpTools(conn)
@@ -895,9 +1030,11 @@ function freshSession(s: UpstreamSession | undefined) {
 }
 
 async function connectClient(conn: ConnRow, key: string, opts: { fresh?: boolean } = {}) {
+  // A Context.dev sign-in isn't the MCP server's own OAuth: its token goes in as a plain bearer key.
+  const contextDev = isContextDevOAuth(conn) ? { Authorization: `Bearer ${await contextDevToken(conn, key)}` } : undefined
   const { data } = await loadCredential(conn, key)
-  const headers = data.headers ?? {}
-  const provider = conn.authType === 'oauth' ? new DbOAuthProvider(conn, key, data, await staticClientFor(conn)) : undefined
+  const headers = contextDev ?? data.headers ?? {}
+  const provider = conn.authType === 'oauth' && !contextDev ? new DbOAuthProvider(conn, key, data, await staticClientFor(conn)) : undefined
   const url = new URL(conn.url)
   const cached = opts.fresh ? undefined : freshSession((data as CredentialWithSession).session)
   const requestInit = { headers, signal: AbortSignal.timeout(120_000) }
@@ -1402,11 +1539,17 @@ export async function testConnection(actor: Actor, idOrSlug: string) {
 }
 
 /**
- * An API key for Context.dev's REST API: the workspace's own Context.dev
- * connection when it uses a key, otherwise the platform key (if configured).
+ * A key for Context.dev's REST API: the workspace's own Context.dev connection
+ * when it has a key or a team sign-in, otherwise the platform key (if configured).
  */
 export async function contextDevKeyFor(workspaceId: string): Promise<string | null> {
   const rows = await getDb().select().from(connection).where(eq(connection.workspaceId, workspaceId))
+  // A sign-in only counts when the team shares it. One person's own account doesn't pay for everyone's files.
+  const signedIn = rows.find((c) => isContextDevOAuth(c) && c.credentialMode === 'shared')
+  if (signedIn) {
+    const token = await contextDevToken(signedIn, '').catch(() => null)
+    if (token) return token
+  }
   const ctx = rows.find(
     (c) => (c.presetId === 'context-dev' || /(^|\.)context\.dev/.test(new URL(c.url).hostname)) && c.authType === 'bearer',
   )

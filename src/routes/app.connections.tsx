@@ -137,7 +137,7 @@ function ConnectionsPage() {
         </div>
       </Modal>
 
-      {adding && <AddConnection preset={adding} callbackUrl={data.callbackUrl} slackAppReady={data.slackAppReady} onClose={() => setAdding(null)} />}
+      {adding && <AddConnection preset={adding} callbackUrl={data.callbackUrl} slackAppReady={data.slackAppReady} contextDevAppReady={data.contextDevAppReady} onClose={() => setAdding(null)} />}
       {selected && (
         <ConnectionDetail
           key={selected.id}
