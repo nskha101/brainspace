@@ -1275,6 +1275,8 @@ export type PromoteResult = {
   alsoShared: { from: string; to: string; kind: string }[]
   /** Private bots a shared flow runs. They stay private, so the team flow can't run them yet. */
   privateBots: string[]
+  /** The flow starts on its owner's Slack messages, which the people it is now shared with can read in its runs. */
+  slackMessages: boolean
 }
 
 /**
@@ -1314,13 +1316,14 @@ export async function promote(
     await assertCanSee(actor, TEAM, destPath)
     target = await getLive(actor, TEAM, destPath)
   }
-  const result: PromoteResult = { node: null, promoted: true, keptPrivateCopy: !!opts.keepCopy, updated: [], created: [], alsoShared: [], privateBots: [] }
+  const result: PromoteResult = { node: null, promoted: true, keptPrivateCopy: !!opts.keepCopy, updated: [], created: [], alsoShared: [], privateBots: [], slackMessages: false }
   const srcLabel = displayPath(actor, src.spaceId, src.path)
 
   // A team flow can't reach personal spaces, so what a private flow uses there is shared along with it.
   // Loaded here because that service imports this file.
   const flowShare = src.kind === 'folder' ? await import('./flow-share') : null
   const plan = flowShare ? await flowShare.planFlowShare(actor, src, destPath) : null
+  if (flowShare && plan?.slackMessages && !access && !opts.keepCopy) throw invalid(flowShare.SLACK_MESSAGES_OPEN.message, flowShare.SLACK_MESSAGES_OPEN.hint)
   if (flowShare && flowShare.needsWork(plan)) {
     if (plan.blocked.length) throw invalid(plan.blocked.join(' '))
     if (opts.keepCopy) {
@@ -1341,6 +1344,7 @@ export async function promote(
     }
   }
   result.privateBots = plan?.bots ?? []
+  result.slackMessages = !!plan?.slackMessages && !opts.keepCopy
   // Runs once the flow's own move is known to be possible, so a refused promote shares nothing.
   const shareNeeds = async () => {
     if (!flowShare || !flowShare.needsWork(plan)) return

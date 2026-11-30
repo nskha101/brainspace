@@ -10,7 +10,7 @@ Slack is a built-in connection (`src/server/services/slack.ts`). A workspace add
 | `list_channels` | Find channels and their IDs. |
 | `find_user` | Look someone up by email or name. |
 
-Three more tools, `read_messages`, `search_messages` and `view_file`, read Slack as a person instead of as the app. `view_file` opens a shared file by its id: an image comes back as an image, which an agent or a bot whose model has vision can look at, and a text file comes back as text. They work for someone who has connected their own Slack account (below). Only that person's own agents and private bots can use them: a team bot's runs are open to everyone, and a flow can run for other people.
+Three more tools, `read_messages`, `search_messages` and `view_file`, read Slack as a person instead of as the app. `view_file` opens a shared file by its id: an image comes back as an image, which an agent or a bot whose model has vision can look at, and a text file comes back as text. They work for someone who has connected their own Slack account (below). Only that person's own agents and bots can use them, and not a bot shared with everyone, whose runs anyone can read. A bot shared with named people reads Slack as its owner only in runs its owner started, and not for a flow more people can see than the bot. Flows never get them, because a flow can run for other people.
 
 ## A person's own Slack account
 
@@ -20,7 +20,7 @@ Under the Slack connection, each person can connect their own Slack account ("Co
 - Slack posts every message any connected person can see to `POST /api/slack/events`. Brainspace starts the Slack triggers (`flow_trigger_set` with `kind: "slack"` and `slack: { messages: true }`) of each connected person who is in that conversation. Slack names only one install per event, so for everyone else Brainspace asks Slack whether they are in the conversation, with their own token, and remembers the answer for ten minutes.
 - When a flow or bot has the app post a message with buttons, Brainspace notes who it was posted for (`slack_post`: the channel, the message ts and the person). A click arrives at `POST /api/slack/interactions` and starts that person's Slack triggers that list the button's `action_id` under `slack.actions`. A card someone else had the app post never reaches them.
 
-Brainspace keeps nothing from an event or a click itself. The payload is handed to the runs it starts, as their `body` input, or dropped. A run keeps its inputs like any other, which is why a trigger on messages only goes on a private flow. Disconnecting revokes the token in Slack and deletes the row.
+Brainspace keeps nothing from an event or a click itself. The payload is handed to the runs it starts, as their `body` input, or dropped. A run keeps its inputs like any other, which is why a trigger on messages only goes on a private flow or one shared with named people, who can then read those messages in its runs. A flow opened to everyone stops getting messages, and its trigger pauses and says why. Disconnecting revokes the token in Slack and deletes the row.
 
 Before this, each person made a Slack app of their own, saved its tokens as secrets and pointed its event and interactivity URLs at flow webhooks. That still works (a webhook trigger with `verify: { scheme: "slack", ... }`), and a saved `SLACK_USER_TOKEN` secret still comes first.
 

@@ -1,7 +1,7 @@
 import { and, eq, isNull, ne, sql } from 'drizzle-orm'
 import type { Actor } from '../actor'
 import { TEAM } from '../actor'
-import { bot, getDb, node } from '../db'
+import { bot, flow, flowTrigger, getDb, node } from '../db'
 import type { FlowManifest } from '../db'
 import { parseFlowDoc } from '../flows/manifest'
 import { outermost, privateUses, repoint } from '../flows/share'
@@ -27,8 +27,19 @@ export type FlowSharePlan = {
   usesPrivate: boolean
   /** Private bots it runs. They stay private: a bot keeps its own access, so sharing it is a separate decision. */
   bots: string[]
+  /**
+   * It starts on its owner's Slack messages, and every run keeps the message that
+   * started it. Whoever it is shared with can read those, so it can't go to everyone.
+   */
+  slackMessages: boolean
   /** Reasons the flow can't be shared as it is. */
   blocked: string[]
+}
+
+/** Why a flow that starts on Slack messages can't be shared with everyone. */
+export const SLACK_MESSAGES_OPEN = {
+  message: 'This flow starts on your Slack messages, and every run keeps the message that started it, so it can\'t be shared with everyone.',
+  hint: 'Share it with only certain people (pass people), who will be able to read those messages in its runs. Or change its trigger to listen only for button clicks first.',
 }
 
 /**
@@ -122,7 +133,13 @@ export async function planFlowShare(actor: Actor, src: { spaceId: string; path: 
         .map((b) => b.name)
         .filter((n) => botNames.has(n.toLowerCase()))
     : []
-  return { items, moves, usesPrivate, bots, blocked }
+  const [listening] = await db
+    .select({ id: flowTrigger.id })
+    .from(flowTrigger)
+    .innerJoin(flow, eq(flow.id, flowTrigger.flowId))
+    .where(and(eq(flow.workspaceId, actor.workspaceId), eq(flow.folderNodeId, root.folder.id), eq(flowTrigger.kind, 'slack'), eq(flowTrigger.enabled, true), sql`json_extract(${flowTrigger.slack}, '$.messages')`))
+    .limit(1)
+  return { items, moves, usesPrivate, bots, slackMessages: !!listening, blocked }
 }
 
 /** Whether sharing the flow needs more than moving its folder. */

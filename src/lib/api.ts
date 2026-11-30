@@ -329,7 +329,7 @@ export const shareNeedsFn = createServerFn({ method: 'GET' })
       const a = await actor()
       const { parsePath } = await import('../server/paths')
       const plan = await (await import('../server/services/flow-share')).planFlowShare(a, parsePath(a, data.path), parsePath(a, data.to).path)
-      return plan && { items: plan.items, bots: plan.bots, blocked: plan.blocked }
+      return plan && { items: plan.items, bots: plan.bots, slackMessages: plan.slackMessages, blocked: plan.blocked }
     }),
   )
 

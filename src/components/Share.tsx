@@ -218,7 +218,7 @@ export function ShareDialog({
       footer={
         <>
           <Button onClick={onClose}>Cancel</Button>
-          <Button variant="primary" onClick={save} loading={busy} disabled={!changed || (isPrivate && (!to.trim() || (who === 'some' && !others) || (who !== 'me' && !!needs?.blocked.length)))}>
+          <Button variant="primary" onClick={save} loading={busy} disabled={!changed || (isPrivate && (!to.trim() || (who === 'some' && !others) || (who !== 'me' && !!needs?.blocked.length) || (who === 'everyone' && !!needs?.slackMessages)))}>
             {isPrivate ? 'Share' : 'Save'}
           </Button>
         </>
@@ -267,7 +267,7 @@ export function ShareDialog({
               )}
             </div>
           )}
-          {isPrivate && who !== 'me' && needs && <FlowNeeds needs={needs} audience={who === 'some' ? 'The people you pick' : 'Everyone in the workspace'} />}
+          {isPrivate && who !== 'me' && needs && <FlowNeeds needs={needs} some={who === 'some'} />}
         </div>
       )}
     </Modal>
@@ -275,7 +275,16 @@ export function ShareDialog({
 }
 
 /** The private things a flow uses, which become shared when the flow does. */
-function FlowNeeds({ needs, audience }: { needs: Needs; audience: string }) {
+function FlowNeeds({ needs, some }: { needs: Needs; some: boolean }) {
+  const audience = some ? 'The people you pick' : 'Everyone in the workspace'
+  if (needs.slackMessages && !some) {
+    return (
+      <div className="rounded-md bg-danger-wash/60 px-3 py-2.5 text-[13px] text-danger">
+        <div className="font-medium">This flow can't be shared with everyone</div>
+        <p className="mt-1">It starts on your Slack messages, and every run keeps the message that started it. Share it with specific people instead.</p>
+      </div>
+    )
+  }
   if (needs.blocked.length) {
     return (
       <div className="rounded-md bg-danger-wash/60 px-3 py-2.5 text-[13px] text-danger">
@@ -288,9 +297,14 @@ function FlowNeeds({ needs, audience }: { needs: Needs; audience: string }) {
       </div>
     )
   }
-  if (!needs.items.length && !needs.bots.length) return null
+  if (!needs.items.length && !needs.bots.length && !needs.slackMessages) return null
   return (
-    <div className="rounded-md bg-wash px-3 py-2.5 text-[13px] text-ink-2">
+    <div className="space-y-2 rounded-md bg-wash px-3 py-2.5 text-[13px] text-ink-2">
+      {needs.slackMessages && (
+        <p>
+          <span className="font-medium text-ink">They will see your Slack messages in its runs.</span> This flow starts on the messages you can see in Slack, DMs included, and every run keeps the message that started it.
+        </p>
+      )}
       {needs.items.length > 0 && (
         <>
           <div className="font-medium text-ink">
@@ -312,9 +326,9 @@ function FlowNeeds({ needs, audience }: { needs: Needs; audience: string }) {
         </>
       )}
       {needs.bots.length > 0 && (
-        <p className={needs.items.length ? 'mt-2' : undefined}>
-          It also runs your private {needs.bots.length === 1 ? 'bot' : 'bots'} {needs.bots.join(', ')}, and a shared flow only runs shared bots. Share {needs.bots.length === 1 ? 'that bot' : 'those bots'} too, or the flow
-          will fail at that step.
+        <p>
+          It also runs your private {needs.bots.length === 1 ? 'bot' : 'bots'} {needs.bots.join(', ')}, and a shared flow only runs shared bots. Share {needs.bots.length === 1 ? 'that bot' : 'those bots'} with the same
+          people, or the flow will fail at that step.
         </p>
       )}
     </div>

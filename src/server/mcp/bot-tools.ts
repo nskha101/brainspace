@@ -74,7 +74,7 @@ export const BOT_TOOLS: ToolDef[] = [
     schema: z.object({
       name: z.string().max(60).describe('A name people will recognize in a list, e.g. "Monday competitor digest".'),
       instructions: z.string().describe('What to do on every run. The bot sees nothing else from this conversation.'),
-      visibility: z.enum(['private', 'team']).optional().describe('private (default): only you see it, and it can use /team and your /me. team: everyone sees it and its runs, and it works in /team only. On connections where each person signs in with their own account it uses yours; loginNote says when, so tell the user.'),
+      visibility: z.enum(['private', 'team']).optional().describe('private (default): only you see it, and it can use /team and your /me. team: everyone sees it and its runs, or only the people named in people, and it works in /team only. Shared with everyone it can\'t read Slack as you; shared with named people it still can, in runs you or your flows start. On connections where each person signs in with their own account it uses yours; loginNote says when, and what changes for Slack, so tell the user.'),
       people: z.array(z.string()).optional().describe('Share a team bot with only these people (emails, names or ids) instead of everyone. They and you see it and its runs, and can run it and ask it things. Passing people makes the bot a team bot.'),
       ...settings,
     }),

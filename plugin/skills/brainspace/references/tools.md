@@ -255,7 +255,7 @@ Who: members and admins.
 
 ### `promote`
 
-Share something from your personal space with the whole team. If nothing exists at the team path, it moves there with its history. If a doc already exists there (say /team/brand/brand-kit.md), yours becomes its next version: everyone gets it by default and the previous version stays in history. Folders merge file by file. Team flows have no access to personal spaces, so promoting a flow also moves the private files, databases and subflows it uses and updates its paths: the first call fails and lists them, and you pass them back in alsoShare once the user agrees. The private copy goes to your trash unless keepCopy is set. Pass baseVersion (the team version you started from) to be stopped if someone changed the team doc in the meantime.
+Share something from your personal space with the whole team. If nothing exists at the team path, it moves there with its history. If a doc already exists there (say /team/brand/brand-kit.md), yours becomes its next version: everyone gets it by default and the previous version stays in history. Folders merge file by file. A flow that starts on your Slack messages can only be shared with certain people (people), who can then read those messages in its runs. Team flows have no access to personal spaces, so promoting a flow also moves the private files, databases and subflows it uses and updates its paths: the first call fails and lists them, and you pass them back in alsoShare once the user agrees. The private copy goes to your trash unless keepCopy is set. Pass baseVersion (the team version you started from) to be stopped if someone changed the team doc in the meantime.
 
 Who: members and admins.
 
@@ -672,7 +672,7 @@ Who: everyone.
 
 ### `slack_account`
 
-Whether you have connected your own Slack account through the workspace's Slack app, with a link to connect it if not. Connecting lets your own flows and private bots read Slack and post as you (flow code uses secret("SLACK_USER_TOKEN") with slack.com, and the slack connection's read_messages, search_messages and view_file work), and lets a flow start on the Slack messages you can see and on clicks on buttons it posted (flow_trigger_set with kind "slack"). Only you can use your account; nobody else sees your messages. Pass disconnect: true to remove it and revoke the token. Give the link to the user to open in the browser where they are signed in to Brainspace.
+Whether you have connected your own Slack account through the workspace's Slack app, with a link to connect it if not. Connecting lets your own flows and bots read Slack and post as you (flow code uses secret("SLACK_USER_TOKEN") with slack.com, and the slack connection's read_messages, search_messages and view_file work), and lets a flow start on the Slack messages you can see and on clicks on buttons it posted (flow_trigger_set with kind "slack"). Only you can use your account. Nobody else sees your messages unless you share a flow or bot that reads them with certain people, who can then read its runs. Pass disconnect: true to remove it and revoke the token. Give the link to the user to open in the browser where they are signed in to Brainspace.
 
 Who: members and admins.
 
@@ -998,7 +998,7 @@ Who: members and admins.
 | --- | --- | --- | --- |
 | `name` | string | yes | A name people will recognize in a list, e.g. "Monday competitor digest". |
 | `instructions` | string | yes | What to do on every run. The bot sees nothing else from this conversation. |
-| `visibility` | "private" \| "team" |  | private (default): only you see it, and it can use /team and your /me. team: everyone sees it and its runs, and it works in /team only. On connections where each person signs in with their own account it uses yours; loginNote says when, so tell the user. |
+| `visibility` | "private" \| "team" |  | private (default): only you see it, and it can use /team and your /me. team: everyone sees it and its runs, or only the people named in people, and it works in /team only. Shared with everyone it can't read Slack as you; shared with named people it still can, in runs you or your flows start. On connections where each person signs in with their own account it uses yours; loginNote says when, and what changes for Slack, so tell the user. |
 | `people` | string[] |  | Share a team bot with only these people (emails, names or ids) instead of everyone. They and you see it and its runs, and can run it and ask it things. Passing people makes the bot a team bot. |
 | `description` | string |  | One line on what it does, for the list of bots. |
 | `icon` | any |  | One emoji shown next to its name in the app, e.g. "🔭". Pick one that fits the job. Null removes it. |

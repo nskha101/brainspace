@@ -2,18 +2,18 @@ import { and, desc, eq, inArray, or, sql } from 'drizzle-orm'
 import type { Actor } from '../actor'
 import { TEAM, requireRole } from '../actor'
 import type { BrainBot } from '../bots/agent'
-import { toolNamesFor, type BotScope } from '../bots/tools'
+import { OPEN_BOT, toolNamesFor, type BotScope, type SlackBlock } from '../bots/tools'
 import { newId, randomToken, sha256Hex } from '../crypto'
-import { WORKSPACE_BOT_OWNER, bot, botRun, botRunEvent, getDb, user, type BotPaths, type BotRunStatus } from '../db'
+import { WORKSPACE_BOT_OWNER, bot, botRun, botRunEvent, flow, flowRun, getDb, user, type BotPaths, type BotRunStatus } from '../db'
 import { appUrl, getEnv } from '../env'
 import { AppError, forbidden, invalid, notFound } from '../errors'
 import { publishSystemChange } from '../live'
 import { displayPath, parsePath } from '../paths'
 import { logActivity } from './activity'
 import { aiSettings } from './ai'
-import { resolvePeople } from './access'
+import { resolvePeople, withinAudience } from './access'
 import { listConnections } from './connections'
-import { checkCron, describeCron, nextRun } from './flows'
+import { checkCron, describeCron, flowAudience, nextRun } from './flows'
 import { actorFor } from './workspaces'
 import { cleanIcon } from '../../lib/icons'
 import { disableSlack, enableSlack, joinSlack, renameSlackGroup, slackStatus, type SlackAsk } from './slack-bots'
@@ -167,6 +167,31 @@ export function scopeOf(b: BotRow): BotScope {
   return { team: b.visibility === 'team', paths: b.paths, tools: b.tools, connections: b.connections ?? [], builder: isWorkspaceBot(b), botId: b.id }
 }
 
+/**
+ * Why a run of this bot can't read Slack as its owner, or null when it can.
+ * What it reads lands in the run, so the owner has to have chosen everyone who
+ * can open that run: a private bot, or a team bot shared with named people. Even
+ * then it only reads for its owner, and not for a flow more people can see.
+ */
+export async function slackBlockFor(actor: Actor, b: BotRow, run: { guest: boolean; flowRunId: string | null }): Promise<SlackBlock | null> {
+  if (b.visibility !== 'team') return null
+  if (!b.accessUsers) return OPEN_BOT
+  if (run.guest) {
+    return {
+      message: `${b.name} reads Slack as its owner, so it only does that in runs its owner started: their schedule, their flows or their own request.`,
+      hint: 'Tell the person that only the bot\'s owner can ask for this.',
+    }
+  }
+  if (!run.flowRunId) return null
+  const [f] = await getDb().select({ flow }).from(flowRun).innerJoin(flow, eq(flow.id, flowRun.flowId)).where(eq(flowRun.id, run.flowRunId))
+  if (!f) return null
+  if (withinAudience(await flowAudience(actor, f.flow), audienceOf(b))) return null
+  return {
+    message: `${f.flow.name} is shared with people ${b.name} isn't, and they can read what it returns to that flow, so it can't read Slack as its owner in this run.`,
+    hint: `Its owner can share ${f.flow.name} with the same people as the bot (access_set on the flow's folder), or keep the flow private.`,
+  }
+}
+
 export async function loadBot(id: string) {
   const [b] = await getDb().select().from(bot).where(eq(bot.id, id))
   return b
@@ -256,14 +281,26 @@ async function cleanConnections(actor: Actor, slugs: string[] | null | undefined
 
 /**
  * A team bot calls a connection where each person signs in with their own account using its
- * owner's login, and everyone can read its runs. That's allowed, but the owner should know.
+ * owner's login, and the people it is shared with can read its runs. That's allowed, but the
+ * owner should know. So should the owner of a bot that stops reading their Slack.
  */
-async function ownLoginNote(actor: Actor, slugs: string[] | null) {
-  if (!slugs?.length) return undefined
-  const personal = (await listConnections(actor, { usableOnly: true })).filter((c) => c.credentialMode === 'per_user' && slugs.includes(c.slug))
-  if (!personal.length) return undefined
-  const names = personal.map((c) => c.name).join(', ')
-  return `Each person signs in to ${names} with their own account, so this team bot uses yours there, and everyone in the workspace can read its runs, including anything it reads from your account. To keep that private, make the bot private or set its connections without ${personal.map((c) => c.slug).join(', ')}.`
+async function ownLoginNote(actor: Actor, b: Pick<BotRow, 'connections' | 'accessUsers'>, was?: BotRow) {
+  const slugs = b.connections ?? []
+  if (!slugs.length) return undefined
+  const usable = (await listConnections(actor, { usableOnly: true })).filter((c) => slugs.includes(c.slug))
+  const readers = b.accessUsers ? 'the people it is shared with' : 'everyone in the workspace'
+  const notes: string[] = []
+  const personal = usable.filter((c) => c.credentialMode === 'per_user')
+  if (personal.length) {
+    notes.push(
+      `Each person signs in to ${personal.map((c) => c.name).join(', ')} with their own account, so this team bot uses yours there, and ${readers} can read its runs, including anything it reads from your account. To keep that private, make the bot private or set its connections without ${personal.map((c) => c.slug).join(', ')}.`,
+    )
+  }
+  if (usable.some((c) => c.type === 'slack')) {
+    if (b.accessUsers) notes.push('It can still read Slack as you (read_messages, search_messages, view_file) in runs you or your flows start, and the people it is shared with can read what it found in those runs.')
+    else if (was && (was.visibility !== 'team' || was.accessUsers)) notes.push('Shared with everyone, it can no longer read Slack as you (read_messages, search_messages, view_file). Share it with only certain people (people) to keep that.')
+  }
+  return notes.length ? notes.join(' ') : undefined
 }
 
 function cleanModel(model: string | null | undefined) {
@@ -518,7 +555,7 @@ export async function createBot(actor: Actor, input: BotInput) {
     ...hook,
     note: ai.key ? undefined : 'AI is not set up for this workspace yet, so runs will fail until an admin adds a Vercel AI Gateway key in Settings → AI.',
     slackNote: slack?.note,
-    loginNote: visibility === 'team' ? await ownLoginNote(actor, values.connections) : undefined,
+    loginNote: visibility === 'team' ? await ownLoginNote(actor, values) : undefined,
   }
 }
 
@@ -590,11 +627,9 @@ export async function updateBot(actor: Actor, ref: string, input: BotInput) {
   // Whoever could see it before hears about the change, as well as whoever can now.
   notify(b, action)
   if (after.visibility !== b.visibility || JSON.stringify(after.accessUsers ?? null) !== JSON.stringify(b.accessUsers ?? null)) notify(after, action)
-  // Said when a bot becomes a team bot or a team bot's connections change, not on every edit.
-  const loginNote =
-    !general && after.visibility === 'team' && (b.visibility !== 'team' || input.connections !== undefined)
-      ? await ownLoginNote(actor, after.connections)
-      : undefined
+  // Said when who can read a team bot's runs changes or its connections do, not on every edit.
+  const reshared = after.visibility !== b.visibility || JSON.stringify(after.accessUsers ?? null) !== JSON.stringify(b.accessUsers ?? null)
+  const loginNote = !general && after.visibility === 'team' && (reshared || input.connections !== undefined) ? await ownLoginNote(actor, after, b) : undefined
   return { ...(await getBot(actor, b.id)), runs: undefined, ...hook, slackNote, loginNote }
 }
 

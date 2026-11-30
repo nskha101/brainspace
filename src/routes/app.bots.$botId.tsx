@@ -78,6 +78,8 @@ function ToolsSection({ b }: { b: BotData }) {
   const team = b.visibility === 'team'
   // The workspace's own bot uses the connections of whoever asks, so this shows the viewer's.
   const general = b.kind === 'workspace'
+  // Who can read its runs, for a team bot.
+  const readers = b.sharedWith ? 'the people it is shared with' : 'everyone in the workspace'
   const who = general ? 'the person asking' : b.mine ? 'you' : b.owner
   const whose = general ? "the asker's" : b.mine ? 'your' : `${b.owner}'s`
   const ownerPossessive = general ? "Asker's" : b.mine ? 'Your' : `${b.owner}'s`
@@ -121,8 +123,9 @@ function ToolsSection({ b }: { b: BotData }) {
                     </div>
                     <div className="text-[12.5px] text-ink-3">
                       {c.toolCount === 1 ? '1 tool' : `${c.toolCount} tools`}
-                      {c.ownLogin && ` · signs in as ${who}${team ? ', and the team can read its runs' : ''}`}
-                      {c.type === 'slack' && team && ` · can post, but can't read messages as ${general ? 'the person asking' : 'its owner'}`}
+                      {c.ownLogin && ` · signs in as ${who}${team ? `, and ${readers} can read its runs` : ''}`}
+                      {c.type === 'slack' && team && !b.sharedWith && ` · can post, but can't read messages as ${general ? 'the person asking' : 'its owner'}`}
+                      {c.type === 'slack' && team && b.sharedWith && ` · reads messages as ${who} in runs ${b.mine ? 'you start' : `${b.owner} starts`}, and ${readers} can read those runs`}
                     </div>
                   </div>
                   <div className="flex shrink-0 flex-wrap gap-1 sm:justify-end">
@@ -145,7 +148,7 @@ function ToolsSection({ b }: { b: BotData }) {
         <div className="mt-3 flex gap-2 rounded-lg border border-[#e8c87a] bg-[#fdf6e7] p-3 text-[12.5px] text-ink-2">
           <KeyRound className="mt-0.5 size-3.5 shrink-0 text-[#8a5a00]" />
           <p>
-            {ownNames} {own.length === 1 ? 'uses' : 'use'} {whose} own account. Anything the bot reads there ends up in runs everyone in the workspace can read.
+            {ownNames} {own.length === 1 ? 'uses' : 'use'} {whose} own account. Anything the bot reads there ends up in runs {readers} can read.
             {b.canEdit && (general ? ' To keep that out of its runs, take these connections off it.' : ' To keep it private, make the bot private or take these connections off it.')}
           </p>
         </div>

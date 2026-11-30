@@ -3,7 +3,7 @@ import { AppError } from '../errors'
 import { chatTools, modelSeesImages, type ContentPart, type ToolImage, type ToolMessage } from '../services/ai'
 import { eq } from 'drizzle-orm'
 import { botRun, getDb } from '../db'
-import { addEvent, addUsage, isWorkspaceBot, runStatus, scopeOf, type BotRow } from '../services/bots'
+import { addEvent, addUsage, isWorkspaceBot, runStatus, scopeOf, slackBlockFor, type BotRow } from '../services/bots'
 import type { Step } from './progress'
 import { callTool, toolSpecs } from './tools'
 
@@ -44,9 +44,10 @@ export async function runLoop(opts: {
   more?: () => Promise<string[]>
 }): Promise<string> {
   const { bot, runId } = opts
-  const [run] = await getDb().select({ startedBy: botRun.startedBy }).from(botRun).where(eq(botRun.id, runId))
+  const [run] = await getDb().select({ startedBy: botRun.startedBy, flowRunId: botRun.flowRunId }).from(botRun).where(eq(botRun.id, runId))
   // A team bot answers anyone it is shared with, but always acts as its owner.
-  const scope = { ...scopeOf(bot), guest: !isWorkspaceBot(bot) && !!run?.startedBy && run.startedBy !== bot.ownerId }
+  const guest = !isWorkspaceBot(bot) && !!run?.startedBy && run.startedBy !== bot.ownerId
+  const scope = { ...scopeOf(bot), guest, slackBlock: await slackBlockFor(opts.actor, bot, { guest, flowRunId: run?.flowRunId ?? null }) }
   const tools = toolSpecs(scope, { subagent: !!opts.subagent })
   const messages: ToolMessage[] = [
     { role: 'system', content: opts.system },

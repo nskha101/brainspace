@@ -298,7 +298,7 @@ const TOOLS: Omit<CachedTool, 'exposedName'>[] = [
     name: 'read_messages',
     title: 'Read messages as you',
     description:
-      'Read a Slack conversation as the person you act for, with their own Slack account: a channel, a DM or one thread, newest last. It sees whatever they can see, including private channels, DMs and forwarded messages. They have to have connected their own Slack account first (the Slack card under Connections, or slack_account). Not available to flows or team bots.',
+      'Read a Slack conversation as the person you act for, with their own Slack account: a channel, a DM or one thread, newest last. It sees whatever they can see, including private channels, DMs and forwarded messages. They have to have connected their own Slack account first (the Slack card under Connections, or slack_account). Not available to flows, or to a bot shared with everyone.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -315,7 +315,7 @@ const TOOLS: Omit<CachedTool, 'exposedName'>[] = [
     name: 'view_file',
     title: 'Open a Slack file as you',
     description:
-      'Open a file someone shared in Slack, as the person you act for: a screenshot, a photo, or a text file. Pass the file id (F…) that read_messages lists under a message\'s files. An image comes back as an image you can look at; a text file comes back as text. They have to have connected their own Slack account first. Not available to flows or team bots.',
+      'Open a file someone shared in Slack, as the person you act for: a screenshot, a photo, or a text file. Pass the file id (F…) that read_messages lists under a message\'s files. An image comes back as an image you can look at; a text file comes back as text. They have to have connected their own Slack account first. Not available to flows, or to a bot shared with everyone.',
     inputSchema: {
       type: 'object',
       properties: { file: { type: 'string', description: 'File id, like F0ABC123.' } },
@@ -327,7 +327,7 @@ const TOOLS: Omit<CachedTool, 'exposedName'>[] = [
     name: 'search_messages',
     title: 'Search Slack as you',
     description:
-      'Search Slack messages as the person you act for, across everything they can see. Takes Slack search syntax (in:#channel, from:@name, before:2026-11-01, "exact phrase"). They have to have connected their own Slack account first (the Slack card under Connections, or slack_account). Not available to flows or team bots.',
+      'Search Slack messages as the person you act for, across everything they can see. Takes Slack search syntax (in:#channel, from:@name, before:2026-11-01, "exact phrase"). They have to have connected their own Slack account first (the Slack card under Connections, or slack_account). Not available to flows, or to a bot shared with everyone.',
     inputSchema: {
       type: 'object',
       properties: {

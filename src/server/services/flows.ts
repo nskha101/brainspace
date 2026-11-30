@@ -1241,9 +1241,13 @@ export async function setTrigger(actor: Actor, input: TriggerInput) {
     if (actions.some((a) => a.length > 255)) throw invalid('A Slack action_id is at most 255 characters.')
     slackOn = { ...(raw.messages ? { messages: true } : {}), ...(actions.length ? { actions } : {}) }
     if (!slackOn.messages && !slackOn.actions) throw invalid('A Slack trigger needs something to listen for.', 'Pass slack: { messages: true } for new messages, slack: { actions: ["send_draft"] } for button clicks, or both.')
-    // A run keeps the payload it started on. A team flow's runs are open to the team, and a message may be a DM.
-    if (slackOn.messages && f.spaceId === TEAM) {
-      throw invalid('A trigger on your Slack messages has to be on a private flow.', `Every run keeps the message that started it, and a team flow's runs are open to the team. Keep ${f.name} in /me/flows, or listen only for button clicks (slack: { actions: [...] }).`)
+    // A run keeps the payload it started on, and a message may be a DM. So the flow has to be private or shared with named people.
+    if (slackOn.messages && f.spaceId === TEAM && !(await flowAudience(actor, f))) {
+      throw invalid(`A trigger on Slack messages can't be on a flow everyone can see.`, `Every run keeps the message that started it, and everyone in the workspace can read the runs of ${f.name}. Share it with only certain people (access_set on ${displayPath(actor, f.spaceId, f.folderPath)}), keep it in /me/flows, or listen only for button clicks (slack: { actions: [...] }).`)
+    }
+    // Whoever can see the flow reads those messages in its runs, so only the person whose Slack it is turns that on.
+    if (slackOn.messages && theirs && !existing?.slack?.messages) {
+      throw forbidden(`This trigger runs as ${runAs.userName}, and only they can have it start on their Slack messages.`, 'Or pass runAsMe: true to run it on your own Slack account.')
     }
     const { hasAccount } = await import('./slack-account')
     if (!(await hasAccount(runAs.workspaceId, runAs.userId))) {
@@ -1642,11 +1646,18 @@ export async function startSlackTrigger(t: TriggerRow, body: Record<string, unkn
   const [f0] = await getDb().select().from(flow).where(eq(flow.id, t.flowId))
   if (!f0) return null
   const f = await refreshFlow(f0)
-  // A private flow that was shared since: its runs are open to the team now, so it no longer gets messages.
-  if (f.spaceId === TEAM && body.type !== 'block_actions') return null
   const who = await triggerActor(t, f)
   if ('paused' in who) {
     await pauseTrigger(t, who.paused)
+    return null
+  }
+  // A flow that was opened to everyone since: anyone could read the message in its runs, so it no longer gets them.
+  if (f.spaceId === TEAM && body.type !== 'block_actions' && !(await flowAudience(who, f))) {
+    const reason = `${f.name} is shared with everyone now, and every run keeps the Slack message that started it, so it stopped starting on your messages. Share it with only certain people or move it back to your private space, then turn this trigger on again.`
+    // One that also takes button clicks keeps doing that.
+    const refused = 'refused: the flow is shared with everyone, so it no longer starts on Slack messages'
+    if (!t.slack?.actions?.length) await pauseTrigger(t, reason)
+    else if (t.lastStatus !== refused) await getDb().update(flowTrigger).set({ lastStatus: refused }).where(eq(flowTrigger.id, t.id))
     return null
   }
   const inputs = f.manifest?.inputs?.body?.type === 'json' ? { ...t.inputs, body } : { ...t.inputs }

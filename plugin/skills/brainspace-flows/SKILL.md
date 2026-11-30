@@ -186,7 +186,7 @@ export default defineFlow(async ({ step, connections, bots }) => {
 - It returns `{ summary, runId }`: the bot's own account of what it did. It throws if the run fails or is cancelled.
 - The bot acts as its owner with its own tools, paths and connections, not the flow's `uses`. The flow only decides when it runs and what it is handed.
 - `input` (a string or any JSON, up to 100 KB) reaches the bot as data for that run. Only a flow that runs as the bot's owner may pass input; anyone else's run can start a team bot but hand it nothing.
-- Team flows only run team bots. A private flow prefers its owner's own bot with that name.
+- Team flows only run team bots, including ones shared with only certain people. A private flow prefers its owner's own bot with that name.
 - A bot does one run at a time. If it's busy, the step waits and retries.
 - In a test run the call is recorded and the bot isn't started, so `summary` is a placeholder.
 - When the flow run ends or is cancelled, a bot run it started is cancelled too.
@@ -291,7 +291,8 @@ await step.do('send', () =>
 
 - The app has to be able to post where the draft goes: any public channel, a private one it was invited to, or a DM to the person.
 - Take where the reply goes from `body.message` (the button's `value` as Slack stored it), and check `body.user.id` is someone who may send.
-- A trigger on messages only goes on a private flow (`/me/flows`): every run keeps the message that started it, and a team flow's runs are open to the team. A trigger on button clicks alone can be on a team flow.
+- A trigger on messages goes on a private flow (`/me/flows`) or a team flow shared with only certain people (`promote` with `people`, or `access_set` on its folder), never on one everyone can see: every run keeps the message that started it, DMs included. The people the flow is shared with read those messages in its runs, so tell the user before sharing, and anyone on that list can add more people. Only the person whose Slack it is can turn messages on for a trigger. Opened to everyone later, the trigger pauses and says why. A trigger on button clicks alone can be on any team flow.
+- To let a teammate watch or change someone's Slack flow, share the flow and any bot it runs with the same people. A bot shared with named people still reads Slack as its owner in that flow; a bot shared with everyone, or with fewer people than the flow, doesn't.
 - A Slack trigger can only run as someone with a connected account, so `flow_trigger_set` fails with a hint until they connect. A test run takes a sample `body` like any other input.
 - A person's own Slack app posting to a webhook (the older way) still works. Prefer the connected account: there is no app to create and no tokens to paste.
 

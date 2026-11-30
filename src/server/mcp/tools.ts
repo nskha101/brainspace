@@ -516,7 +516,7 @@ export const TOOLS: ToolDef[] = [
     name: 'promote',
     title: 'Promote to team',
     description:
-      'Share something from your personal space with the whole team. If nothing exists at the team path, it moves there with its history. If a doc already exists there (say /team/brand/brand-kit.md), yours becomes its next version: everyone gets it by default and the previous version stays in history. Folders merge file by file. Team flows have no access to personal spaces, so promoting a flow also moves the private files, databases and subflows it uses and updates its paths: the first call fails and lists them, and you pass them back in alsoShare once the user agrees. The private copy goes to your trash unless keepCopy is set. Pass baseVersion (the team version you started from) to be stopped if someone changed the team doc in the meantime.',
+      'Share something from your personal space with the whole team. If nothing exists at the team path, it moves there with its history. If a doc already exists there (say /team/brand/brand-kit.md), yours becomes its next version: everyone gets it by default and the previous version stays in history. Folders merge file by file. A flow that starts on your Slack messages can only be shared with certain people (people), who can then read those messages in its runs. Team flows have no access to personal spaces, so promoting a flow also moves the private files, databases and subflows it uses and updates its paths: the first call fails and lists them, and you pass them back in alsoShare once the user agrees. The private copy goes to your trash unless keepCopy is set. Pass baseVersion (the team version you started from) to be stopped if someone changed the team doc in the meantime.',
     schema: z.object({
       path: z.string().describe('Path in your personal space, e.g. /me/drafts/brand-kit.md'),
       to: z.string().optional().describe('Destination under /team. Defaults to the same relative path.'),
@@ -540,8 +540,12 @@ export const TOOLS: ToolDef[] = [
         keptPrivateCopy: r.keptPrivateCopy,
         ...(r.alsoShared.length ? { alsoShared: r.alsoShared, note: 'These were private and are now in the team space, visible to the same people as the flow. Its files point at the new paths.' } : {}),
         ...(r.privateBots.length
-          ? { privateBots: r.privateBots, botsNote: 'The flow runs these private bots, and a team flow only runs team bots. Share them with bot_update, or the flow fails at that step.' }
+          ? {
+              privateBots: r.privateBots,
+              botsNote: `The flow runs these private bots, and a team flow only runs team bots. Share them with bot_update, or the flow fails at that step.${a.people ? ' Give them the same people as the flow: a bot shared with everyone can\'t read Slack as its owner.' : ''}`,
+            }
           : {}),
+        ...(r.slackMessages ? { slackNote: 'This flow starts on the Slack messages of the person its trigger runs as, and every run keeps the message that started it. The people it is shared with can read those messages in its runs. Tell the user.' } : {}),
       }
     },
   },
@@ -971,7 +975,7 @@ export const TOOLS: ToolDef[] = [
     name: 'slack_account',
     title: 'Your Slack account',
     description:
-      'Whether you have connected your own Slack account through the workspace\'s Slack app, with a link to connect it if not. Connecting lets your own flows and private bots read Slack and post as you (flow code uses secret("SLACK_USER_TOKEN") with slack.com, and the slack connection\'s read_messages, search_messages and view_file work), and lets a flow start on the Slack messages you can see and on clicks on buttons it posted (flow_trigger_set with kind "slack"). Only you can use your account; nobody else sees your messages. Pass disconnect: true to remove it and revoke the token. Give the link to the user to open in the browser where they are signed in to Brainspace.',
+      'Whether you have connected your own Slack account through the workspace\'s Slack app, with a link to connect it if not. Connecting lets your own flows and bots read Slack and post as you (flow code uses secret("SLACK_USER_TOKEN") with slack.com, and the slack connection\'s read_messages, search_messages and view_file work), and lets a flow start on the Slack messages you can see and on clicks on buttons it posted (flow_trigger_set with kind "slack"). Only you can use your account. Nobody else sees your messages unless you share a flow or bot that reads them with certain people, who can then read its runs. Pass disconnect: true to remove it and revoke the token. Give the link to the user to open in the browser where they are signed in to Brainspace.',
     schema: z.object({ disconnect: z.boolean().optional().describe('Remove your Slack account from Brainspace and revoke its token. Ask the user first: their Slack triggers stop.') }),
     minRole: 'member',
     run: async (actor, a) => {

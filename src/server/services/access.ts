@@ -154,6 +154,9 @@ export function narrowAudience(a: string[] | null | undefined, b: string[] | nul
   return a.filter((id) => b.includes(id))
 }
 
+/** Whether everyone in `a` is also in `b`. Null means everyone. */
+export const withinAudience = (a: string[] | null | undefined, b: string[] | null | undefined) => !b || (!!a && a.every((id) => b.includes(id)))
+
 export const sameAudience = (a: string[] | null | undefined, b: string[] | null | undefined) =>
   (!a && !b) || (!!a && !!b && a.length === b.length && a.every((id) => b.includes(id)))
 

@@ -142,7 +142,14 @@ export type BotScope = {
   botId?: string
   /** Someone other than the bot's owner asked for this run. It still acts as the owner, so it stays out of restricted connections. */
   guest?: boolean
+  /** Why this run can't read Slack as the bot's owner. Null when it can. Left out, a team bot can't. */
+  slackBlock?: SlackBlock | null
 }
+
+/** A refusal to read Slack as a bot's owner: what's in the way, and what its owner can do about it. */
+export type SlackBlock = { message: string; hint: string }
+
+const SLACK_AS_OWNER = ['read_messages', 'search_messages', 'view_file', 'slack__read_messages', 'slack__search_messages', 'slack__view_file']
 
 export function covered(list: string[], p: string) {
   return list.some((q) => q === '/' || p === q || p.startsWith(q.endsWith('/') ? q : q + '/'))
@@ -241,6 +248,11 @@ function text(value: unknown) {
   return s.length > MAX_RESULT ? `${s.slice(0, MAX_RESULT)}\n\n[Cut off: ${s.length.toLocaleString()} characters in all. Ask for less at a time (offset and limit, a narrower path, fewer rows).]` : s
 }
 
+export const OPEN_BOT: SlackBlock = {
+  message: "Everyone in the workspace can read this bot's runs, so it can't read Slack as its owner.",
+  hint: 'Its owner can share it with only certain people (bot_update with people), or make it private, to let it read their Slack.',
+}
+
 /** Run one of the shared tools for a bot. Throws AppError for anything outside its scope. */
 export async function callTool(actor: Actor, scope: BotScope, name: string, raw: unknown): Promise<{ text: string; images: ToolImage[] }> {
   const guard = guardsFor(scope)[name]
@@ -266,8 +278,10 @@ export async function callTool(actor: Actor, scope: BotScope, name: string, raw:
   }
   const closed = scope.guest ? await restrictedSlugs(actor.workspaceId) : new Set<string>()
   if (guard.connection && (args.connection !== undefined || name !== 'connection_tools')) checkConnection(scope, args.connection, closed)
-  if (scope.team && name === 'connection_call' && ['read_messages', 'search_messages', 'view_file', 'slack__read_messages', 'slack__search_messages', 'slack__view_file'].includes(String(args.tool))) {
-    throw forbidden("A team bot's runs are open to everyone, so it can't read Slack as its owner.", 'Make the bot private to let it read your Slack.')
+  if (name === 'connection_call' && SLACK_AS_OWNER.includes(String(args.tool))) {
+    // What it reads ends up in the run, so it only reads where the owner chose everyone who can open that run.
+    const block = scope.slackBlock === undefined ? (scope.team ? OPEN_BOT : null) : scope.slackBlock
+    if (block) throw forbidden(block.message, block.hint)
   }
   if (guard.flow) await checkFlow(actor, scope, args.flow, closed)
   if (guard.bot) await checkBot(actor, scope, name, args)
