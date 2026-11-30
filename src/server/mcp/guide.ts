@@ -29,6 +29,7 @@ export const INSTRUCTIONS = `Brainspace is this team's shared brain: versioned d
 - Paths start with a space: /team/... (shared with everyone) or /me/... (private to you).
 - Folders can carry notes on what they hold and how to use them. list, read and write show them to you. Follow them.
 - Search before creating docs. Read before writing. Prefer edit for changes, pass baseVersion with write, and always include a short commit message.
+- When you tell the user about a doc, file, database or folder you made, changed or found, link it. read, write, edit, append, search, list and the other file tools return \`link\`, its page in the Brainspace app. Write it as a markdown link on the name, not as a bare path they can't click. A link into /me only opens for that user.
 - Draft in /me and use promote to share with /team (ask the user first).
 - If a team skill in skills_list matches the task, load it with skill_get and follow it.
 - Tools from connected services appear as <slug>__<tool>. Big connections are left out of the list: find their tools with connection_tools (search by task), read schemas with connection_describe, run them with connection_call.

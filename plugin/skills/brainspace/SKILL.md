@@ -38,6 +38,12 @@ Follow them. If a note says meeting notes go in `notes/` with a date prefix, put
 
 `folder_notes` sets or clears a folder's notes. It replaces what's there, so `list` the folder first and keep what still holds. Keep them short and concrete. For one-line summaries of a file or folder, use `describe` instead.
 
+## Link what you mention
+
+`read`, `read_many`, `write`, `edit`, `append`, `search`, `list`, `move`, `copy`, `promote`, `restore_version` and `upload` return a `link`: the page for that doc, file, database or folder in the Brainspace app. When you tell the user about something you made, changed or found, put the link in your reply as a markdown link on its name, like `[Launch email](https://...)`. A bare path is something they have to go and find.
+
+Use the `link` the tool gave you. Don't build one from the path. A link into `/me` only opens for that user, and a link into `/team` opens for workspace members who can see that folder.
+
 ## Before you write
 
 1. `search` for the topic. Hybrid search covers meaning and keywords across both spaces.
@@ -99,7 +105,7 @@ Connected services show up as tools named `<slug>__<tool>`, for example `hubspot
 - A file on your machine: `upload_link` with the target path, then run the `forAgents` curl command it returns. The bytes go straight to storage, up to 95 MB, without passing through the conversation. Don't base64 local files into `upload`.
 - A file the user has: `upload_link`, then give them the `url`. It opens a page where they drop files or whole folders, no sign-in needed. Add a `note` saying what you need. Check `upload_link_status` to see what arrived, then `read` or `describe` it.
 - Target a folder with a trailing slash (`/team/brand/assets/`) or name an exact file path (`/me/contracts/msa.pdf`). Uploading to an existing path adds a new version.
-- Every successful upload comes back with a `link` to the file's page in the Brainspace app: from `upload`, in the JSON the `forAgents` curl command prints, and for each file in `upload_link_status`. Put the link in your reply so the user can open it or copy it to share. A link to a file in `/me` only opens for that user.
+- Every successful upload comes back with a `link` too: from `upload`, in the JSON the `forAgents` curl command prints, and for each file in `upload_link_status`. Pass it on the same way.
 
 PDF, Word, PowerPoint, Excel, RTF, OpenDocument and EPUB files get their text extracted by Context.dev right after upload. `read` returns that text (PDF pages are marked `<!-- page N -->`, so you can cite pages) along with the download link, `search` finds them by content, and `offset`/`limit` page through long ones. If `read` says extraction failed, the workspace needs a Context.dev connection with an API key. Then run `extract_text`.
 

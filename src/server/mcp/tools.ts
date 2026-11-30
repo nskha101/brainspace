@@ -76,6 +76,11 @@ async function notesOnCreate(actor: Actor, created: boolean | undefined, p: stri
   return notes.length ? notes : undefined
 }
 
+/** The page for a doc, file, database or folder in the app, for the agent to pass on to the user. */
+function linkTo(actor: Actor, fullPath: string) {
+  return spaceLink(fullPath, actor.workspaceId)
+}
+
 function fmtDate(ms: number) {
   return new Date(ms).toISOString().replace('T', ' ').slice(0, 16) + ' UTC'
 }
@@ -189,6 +194,7 @@ export const TOOLS: ToolDef[] = [
       const r = await files.list(actor, a.path, { depth: a.depth })
       return {
         folder: r.folder.path,
+        link: linkTo(actor, r.folder.path),
         ...(r.notes.length ? { folderNotes: r.notes } : {}),
         truncated: r.truncated,
         entries: r.entries.map((e) => ({
@@ -224,12 +230,13 @@ export const TOOLS: ToolDef[] = [
       const [r, above] = await Promise.all([files.read(actor, a.path, a), firstPage ? files.notesAbove(actor, a.path) : []])
       if (r.kind === 'folder') {
         const f = r as { entries: files.NodeInfo[]; notes: files.FolderNote[] }
-        return { path: r.path, kind: 'folder', ...(f.notes.length ? { folderNotes: f.notes } : {}), entries: f.entries.map((e) => e.path) }
+        return { path: r.path, kind: 'folder', link: linkTo(actor, r.path), ...(f.notes.length ? { folderNotes: f.notes } : {}), entries: f.entries.map((e) => e.path) }
       }
       const notes = notesBlock(above)
       if ('database' in r) {
         return [
           `path: ${r.path}`,
+          `link: ${linkTo(actor, r.path)}`,
           'kind: database (SQLite)',
           `updated: ${fmtDate(r.updatedAt)}`,
           readsLine(r),
@@ -244,11 +251,12 @@ export const TOOLS: ToolDef[] = [
       }
       const head = [
         `path: ${r.path}`,
+        `link: ${linkTo(actor, r.path)}`,
         `version: ${r.version}${'currentVersion' in r && r.currentVersion !== r.version ? ` (historical, current is ${r.currentVersion})` : ''}`,
         `updated: ${fmtDate(r.updatedAt)}`,
         readsLine(r),
         r.description ? `description: ${r.description}` : null,
-        r.artifact ? `artifact: opens as a live page at ${appUrl()}/app/space${encodeURI(r.path)}` : null,
+        r.artifact ? 'artifact: the link opens it as a live page' : null,
         'range' in r && r.range ? `lines: ${r.range.offset}-${r.range.offset + r.range.limit - 1} of ${r.range.totalLines}` : null,
       ]
         .filter(Boolean)
@@ -285,10 +293,11 @@ export const TOOLS: ToolDef[] = [
           try {
             const [r, above] = await Promise.all([files.read(actor, p), files.notesAbove(actor, p)])
             for (const n of above) notes.set(n.path, n)
-            if ('database' in r) return { path: r.path, kind: r.kind, tables: r.tables, next: 'Read rows with db_query.' }
+            const link = linkTo(actor, r.path)
+            if ('database' in r) return { path: r.path, link, kind: r.kind, tables: r.tables, next: 'Read rows with db_query.' }
             return 'content' in r
-              ? { path: r.path, version: r.version, content: r.content }
-              : { path: r.path, kind: r.kind, ...('downloadUrl' in r ? { downloadUrl: r.downloadUrl } : {}) }
+              ? { path: r.path, link, version: r.version, content: r.content }
+              : { path: r.path, link, kind: r.kind, ...('downloadUrl' in r ? { downloadUrl: r.downloadUrl } : {}) }
           } catch (err) {
             return { path: p, error: err instanceof AppError ? err.message : String(err) }
           }
@@ -310,13 +319,13 @@ export const TOOLS: ToolDef[] = [
       limit: z.number().int().min(1).max(50).optional(),
     }),
     readOnly: true,
-    run: async (actor, a) => search(actor, a.query, a),
+    run: async (actor, a) => (await search(actor, a.query, a)).map((h) => ({ ...h, link: linkTo(actor, h.path) })),
   },
   {
     name: 'write',
     title: 'Write doc',
     description:
-      'Create a doc or replace its whole content. Missing folders are created. Paths without an extension become markdown. To change part of an existing doc, prefer edit. When replacing, pass baseVersion from your last read. An .html doc with <meta name="brainspace" content="artifact"> in its head is an artifact: the app runs it as a live page that can read and update databases. Load the brainspace-artifacts skill before writing one.',
+      'Create a doc or replace its whole content. Missing folders are created. Paths without an extension become markdown. To change part of an existing doc, prefer edit. When replacing, pass baseVersion from your last read. An .html doc with <meta name="brainspace" content="artifact"> in its head is an artifact: the app runs it as a live page that can read and update databases. Load the brainspace-artifacts skill before writing one. The result has `link`, the doc\'s page in the Brainspace app: put it in your reply so the user can open it.',
     schema: z.object({
       path,
       content: z.string(),
@@ -329,7 +338,16 @@ export const TOOLS: ToolDef[] = [
     run: async (actor, a) => {
       const r = await files.write(actor, a.path, a.content, a)
       const [flow, folderNotes] = await Promise.all([flowStatusForPath(actor, r.node.path), notesOnCreate(actor, r.created, r.node.path)])
-      return { path: r.node.path, version: r.node.version, created: r.created, changed: r.changed, flow, folderNotes, ...artifactInfo(r.node.path, a.content) }
+      return {
+        path: r.node.path,
+        link: linkTo(actor, r.node.path),
+        version: r.node.version,
+        created: r.created,
+        changed: r.changed,
+        flow,
+        folderNotes,
+        ...artifactInfo(r.node.path, a.content),
+      }
     },
   },
   {
@@ -352,6 +370,7 @@ export const TOOLS: ToolDef[] = [
       const page = r.node.mimeType === 'text/html' ? await files.read(actor, r.node.path, { quiet: true }) : null
       return {
         path: r.node.path,
+        link: linkTo(actor, r.node.path),
         version: r.node.version,
         changed: r.changed,
         flow: await flowStatusForPath(actor, r.node.path),
@@ -367,7 +386,7 @@ export const TOOLS: ToolDef[] = [
     minRole: 'member',
     run: async (actor, a) => {
       const r = await files.append(actor, a.path, a.text, a)
-      return { path: r.node.path, version: r.node.version, folderNotes: await notesOnCreate(actor, r.created, r.node.path) }
+      return { path: r.node.path, link: linkTo(actor, r.node.path), version: r.node.version, folderNotes: await notesOnCreate(actor, r.created, r.node.path) }
     },
   },
   {
@@ -406,7 +425,7 @@ export const TOOLS: ToolDef[] = [
         version: r.node.version,
         size: r.node.size,
         mimeType: r.node.mimeType,
-        link: spaceLink(r.node.path, actor.workspaceId),
+        link: linkTo(actor, r.node.path),
         linkNote: links.linkNote(r.node.path),
         folderNotes: await notesOnCreate(actor, r.created, r.node.path),
       }
@@ -501,7 +520,7 @@ export const TOOLS: ToolDef[] = [
     minRole: 'member',
     run: async (actor, a) => {
       const r = await files.move(actor, a.from, a.to)
-      return { path: r.node.path, changed: r.changed, items: 'movedCount' in r ? r.movedCount : 1 }
+      return { path: r.node.path, link: linkTo(actor, r.node.path), changed: r.changed, items: 'movedCount' in r ? r.movedCount : 1 }
     },
   },
   {
@@ -510,7 +529,10 @@ export const TOOLS: ToolDef[] = [
     description: 'Copy a doc, file, database or folder. Use it to take a team doc into /me to draft changes privately. Databases copy with all their rows, up to 50 MB.',
     schema: z.object({ from: path, to: path }),
     minRole: 'member',
-    run: async (actor, a) => files.copy(actor, a.from, a.to),
+    run: async (actor, a) => {
+      const r = await files.copy(actor, a.from, a.to)
+      return r.node ? { ...r, link: linkTo(actor, r.node.path) } : r
+    },
   },
   {
     name: 'promote',
@@ -534,6 +556,7 @@ export const TOOLS: ToolDef[] = [
       const r = await files.promote(actor, a.path, a)
       return {
         path: r.node?.path,
+        link: r.node ? linkTo(actor, r.node.path) : undefined,
         version: r.node?.version,
         updated: r.updated,
         created: r.created,
@@ -677,7 +700,7 @@ export const TOOLS: ToolDef[] = [
     minRole: 'member',
     run: async (actor, a) => {
       const r = await files.restoreVersion(actor, a.path, a.version, a)
-      return { path: r.node.path, version: r.node.version, changed: r.changed }
+      return { path: r.node.path, link: linkTo(actor, r.node.path), version: r.node.version, changed: r.changed }
     },
   },
   {
