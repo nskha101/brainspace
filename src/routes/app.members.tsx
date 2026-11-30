@@ -13,8 +13,8 @@ export const Route = createFileRoute('/app/members')({
 })
 
 const ROLE_HELP: Record<string, string> = {
-  admin: 'Full control, including deleting team files, managing people and removing connections.',
-  member: 'Reads and edits everything, promotes, uploads, adds connections and invites. No destructive actions.',
+  admin: 'Full control, including deleting any team file, managing people and removing connections.',
+  member: 'Reads and edits everything, promotes, uploads, adds connections and invites. Deletes only the team files they created.',
   viewer: 'Reads the team space and uses read-only connection tools.',
 }
 

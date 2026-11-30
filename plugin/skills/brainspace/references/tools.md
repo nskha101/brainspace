@@ -334,7 +334,7 @@ Who: members and admins.
 
 ### `delete`
 
-Move a doc, database or folder to the trash. It can be restored with trash_restore. Deleting from /team needs the admin role; you can always delete your own /me files.
+Move a doc, database or folder to the trash. It can be restored with trash_restore. In /team, admins can delete anything and members only what they created (for a folder, everything inside it too). You can always delete your own /me files.
 
 Who: members and admins. Destructive.
 
@@ -528,7 +528,7 @@ No arguments.
 
 ### `member_invite`
 
-Invite someone by email with a role: admin (full control), member (everything except destructive actions) or viewer (read-only). Omit email to get a shareable join link. Returns the invite URL.
+Invite someone by email with a role: admin (full control), member (everything, but deletes only the team files they created) or viewer (read-only). Omit email to get a shareable join link. Returns the invite URL.
 
 Who: members and admins.
 

@@ -30,7 +30,7 @@ Deleted docs are in `trash_list`. `trash_restore` brings them back with their hi
 
 Look for these and fix or report them:
 
-- Near-duplicates (`voice.md` and `voice-v2.md`, or two docs on the same topic). Merge into one with `edit`, then move the other to `/team/archive/`. Only admins can delete from `/team`.
+- Near-duplicates (`voice.md` and `voice-v2.md`, or two docs on the same topic). Merge into one with `edit`, then move the other to `/team/archive/`. Members can delete only what they created in `/team`, and admins can delete anything.
 - Docs and assets without a `description`. Add one with `describe`.
 - Stale docs. `list` shows `reads`, `readers` and `lastRead` on each item (people, in the app or through an agent); `flowReads` is how often automated flows read it. One that people haven't read in months, with an old `updated` date, is a candidate for `/team/archive/`, but check `flowReads` first: a flow may still depend on it. Ask before moving, since a doc can matter even if few people open it (a policy, a contract).
 - Placeholder or `TODO:` lines that are still open. List them for the user.

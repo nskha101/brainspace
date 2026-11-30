@@ -83,7 +83,7 @@ export function DatabaseView({ data, search, setSearch }: { data: DbData; search
   const f = db.node
   const canWrite = data.role !== 'viewer'
   const isTeam = f.path.startsWith('/team')
-  const canDelete = isTeam ? data.role === 'admin' : canWrite
+  const canDelete = f.canDelete
   const parent = f.path.slice(0, f.path.lastIndexOf('/'))
   const current = db.tables.find((t) => t.name === db.table)
   const tab = search.tab ?? 'rows'
@@ -148,7 +148,7 @@ export function DatabaseView({ data, search, setSearch }: { data: DbData; search
               </MenuItem>
               <div className="my-1 h-px bg-line" />
               <MenuItem icon={<Trash2 />} danger disabled={!canDelete} onClick={() => setDialog('delete')}>
-                {canDelete ? 'Delete' : 'Delete (admins only)'}
+                {canDelete ? 'Delete' : 'Delete (not yours)'}
               </MenuItem>
             </Menu>
           )}

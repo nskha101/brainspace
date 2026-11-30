@@ -54,6 +54,8 @@ export type FileEntry = {
   restricted?: boolean
   /** An .html doc marked as an artifact, which opens as a live page. */
   artifact?: boolean
+  /** You can move it to the trash: an admin, or a member who created it. */
+  canDelete: boolean
 }
 
 export type RowAction = 'rename' | 'move' | 'copy' | 'describe' | 'share' | 'delete'
@@ -94,7 +96,6 @@ const WIDTH: Record<string, string> = {
 export function FileTable({
   entries,
   canWrite,
-  canDelete,
   canShare = false,
   onAction,
   onBulk,
@@ -102,7 +103,6 @@ export function FileTable({
 }: {
   entries: FileEntry[]
   canWrite: boolean
-  canDelete: boolean
   /** Members can share an item: with everyone, or with the people they pick. */
   canShare?: boolean
   onAction: (action: RowAction, entry: FileEntry) => void
@@ -244,14 +244,14 @@ export function FileTable({
                   </MenuItem>
                 )}
                 <div className="my-1 h-px bg-line" />
-                <MenuItem icon={<Trash2 />} danger disabled={!canDelete} onClick={() => onAction('delete', row.original)}>
-                  {canDelete ? 'Delete' : 'Delete (admins only)'}
+                <MenuItem icon={<Trash2 />} danger disabled={!row.original.canDelete} onClick={() => onAction('delete', row.original)}>
+                  {row.original.canDelete ? 'Delete' : 'Delete (not yours)'}
                 </MenuItem>
               </Menu>
             ) : null,
         }),
       ]),
-    [canWrite, canDelete, canShare, onAction],
+    [canWrite, canShare, onAction],
   )
 
   const table = useTable({
@@ -329,7 +329,7 @@ export function FileTable({
                 <Share2 className="size-3.5" /> Promote
               </Button>
             )}
-            {canDelete && (
+            {selected.every((e) => e.canDelete) && (
               <Button size="sm" variant="ghost" className="text-danger hover:bg-danger-wash hover:text-danger" onClick={() => onBulk('delete', selected)}>
                 <Trash2 className="size-3.5" /> Delete
               </Button>

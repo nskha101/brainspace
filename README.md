@@ -49,8 +49,8 @@ Agents can't see a page run, so `write` and `edit` on an artifact return the lin
 
 ### Roles
 
-- Admin: everything, including deleting team files, managing people and removing connections.
-- Member: everything except destructive actions.
+- Admin: everything, including deleting any team file, managing people and removing connections.
+- Member: everything except destructive actions. Deletes only the team files they created.
 - Read-only: reads the team space and calls read-only connection tools.
 
 ### Connections

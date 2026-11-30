@@ -617,7 +617,7 @@ export const TOOLS: ToolDef[] = [
     name: 'delete',
     title: 'Delete (to trash)',
     description:
-      'Move a doc, database or folder to the trash. It can be restored with trash_restore. Deleting from /team needs the admin role; you can always delete your own /me files.',
+      'Move a doc, database or folder to the trash. It can be restored with trash_restore. In /team, admins can delete anything and members only what they created (for a folder, everything inside it too). You can always delete your own /me files.',
     schema: z.object({ path }),
     minRole: 'member',
     destructive: true,
@@ -844,7 +844,7 @@ export const TOOLS: ToolDef[] = [
     name: 'member_invite',
     title: 'Invite member',
     description:
-      'Invite someone by email with a role: admin (full control), member (everything except destructive actions) or viewer (read-only). Omit email to get a shareable join link. Returns the invite URL.',
+      'Invite someone by email with a role: admin (full control), member (everything, but deletes only the team files they created) or viewer (read-only). Omit email to get a shareable join link. Returns the invite URL.',
     schema: z.object({
       email: z.string().optional(),
       role: z.enum(['admin', 'member', 'viewer']).default('member'),

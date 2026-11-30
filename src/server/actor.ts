@@ -31,8 +31,8 @@ export const ROLE_LABEL: Record<Role, string> = {
 }
 
 export const ROLE_SUMMARY: Record<Role, string> = {
-  admin: 'Full control: everything a member can do, plus deleting team files, managing members and roles, and removing connections.',
-  member: 'Can read and edit everything, promote private docs to the team space, add connections and invite people. Cannot delete team files, change roles or remove members.',
+  admin: 'Full control: everything a member can do, plus deleting any team file, managing members and roles, and removing connections.',
+  member: 'Can read and edit everything, promote private docs to the team space, add connections and invite people. Can delete only the team files they created. Cannot change roles or remove members.',
   viewer: 'Can read the team space and use read-only connection tools. Cannot change anything.',
 }
 
@@ -48,10 +48,22 @@ export function canWriteSpace(actor: Actor, spaceId: string) {
   return actor.role !== 'viewer' && canReadSpace(actor, spaceId)
 }
 
-/** Trash or purge. Team files need an admin; your own private files are yours. */
+/**
+ * Trash or purge anything in the space, or move it out. Team files need an
+ * admin; your own private files are yours.
+ */
 export function canDeleteInSpace(actor: Actor, spaceId: string) {
   if (spaceId === TEAM) return actor.role === 'admin'
   return spaceId === actor.userId && actor.role !== 'viewer'
+}
+
+/**
+ * Trash this one item. On top of canDeleteInSpace, a member can trash a team
+ * item they created. For a folder, files.trash also checks everything inside.
+ */
+export function canTrash(actor: Actor, n: { spaceId: string; createdBy: string }) {
+  if (canDeleteInSpace(actor, n.spaceId)) return true
+  return n.spaceId === TEAM && actor.role === 'member' && n.createdBy === actor.userId
 }
 
 export function requireRole(actor: Actor, role: Role, doing: string) {

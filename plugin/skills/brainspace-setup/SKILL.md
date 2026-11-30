@@ -83,7 +83,7 @@ Build it only once they say yes. Load `brainspace-flows`, `brainspace-bots` or `
 
 ## 6. Bring in the team
 
-- Offer to invite teammates with `member_invite`. Ask which role each person gets: admin (everything, including deleting team files and managing people), member (everything except destructive actions) or read-only.
+- Offer to invite teammates with `member_invite`. Ask which role each person gets: admin (everything, including deleting any team file and managing people), member (everything, but deletes only the team files they created) or read-only.
 - If something in `/team` should stay with a few people, like finance or hiring, offer to restrict that folder with `access_set` after checking the list of names with them.
 - Each teammate connects their own agent, which works with their role. The app's welcome page walks them through it.
 

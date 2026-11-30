@@ -81,12 +81,12 @@ Ask the user before promoting unless they told you to share it. Promoting publis
 
 ## Deleting
 
-`delete` moves things to the trash. `trash_list` and `trash_restore` bring them back. Only admins can delete from `/team`. If you're a member and something in `/team` should go away, move it to `/team/archive/` or tell the user an admin needs to delete it.
+`delete` moves things to the trash. `trash_list` and `trash_restore` bring them back. In `/team`, admins can delete anything. Members can delete what they created, and a folder only when they created everything inside it. Entries from `list` carry `canDelete`. If you're a member and someone else's file should go away, move it to `/team/archive/` or tell the user an admin needs to delete it.
 
 ## Roles
 
-- admin: full control, including deleting team files, managing members and roles, and removing connections.
-- member: everything except destructive actions.
+- admin: full control, including deleting any team file, managing members and roles, and removing connections.
+- member: everything except destructive actions. Deletes only the team files they created.
 - viewer: read-only. Write tools are hidden.
 
 If a tool returns `forbidden`, don't try to work around it. Tell the user what role is needed.

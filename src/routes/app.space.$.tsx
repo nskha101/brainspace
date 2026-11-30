@@ -171,7 +171,6 @@ function FolderView({ data }: { data: FolderData }) {
   const folderPath = data.folder.path
   const canWrite = data.role !== 'viewer'
   const isTeam = folderPath.startsWith('/team')
-  const canDeleteHere = isTeam ? data.role === 'admin' : canWrite
   const canShare = data.role !== 'viewer'
   const [dialog, setDialog] = useState<null | { kind: 'doc' | 'folder' | 'database' | 'rename' | 'move' | 'copy' | 'delete' | 'describe' | 'share'; entry?: Entry }>(null)
   const [folderAccess, setFolderAccess] = useState(false)
@@ -353,7 +352,6 @@ function FolderView({ data }: { data: FolderData }) {
         <FileTable
           entries={data.entries}
           canWrite={canWrite}
-          canDelete={canDeleteHere}
           canShare={canShare}
           onAction={onRowAction}
           onBulk={(kind, entries) => setBulk({ kind, entries })}
@@ -574,7 +572,7 @@ function FileView({ data }: { data: FileData }) {
   const historical = 'currentVersion' in f && f.currentVersion !== f.version
   const canWrite = data.role !== 'viewer' && !historical
   const isTeam = f.path.startsWith('/team')
-  const canDelete = isTeam ? data.role === 'admin' : data.role !== 'viewer'
+  const canDelete = f.canDelete
   // The history panel, opened at its versions or scrolled to who has read the doc.
   const [showHistory, setShowHistory] = useState<false | 'versions' | 'readers'>(false)
   const [dialog, setDialog] = useState<null | 'rename' | 'move' | 'copy' | 'delete' | 'describe' | 'share'>(null)
@@ -643,7 +641,7 @@ function FileView({ data }: { data: FileData }) {
                     </MenuItem>
                     <div className="my-1 h-px bg-line" />
                     <MenuItem icon={<Trash2 />} danger disabled={!canDelete} onClick={() => setDialog('delete')}>
-                      {canDelete ? 'Delete' : 'Delete (admins only)'}
+                      {canDelete ? 'Delete' : 'Delete (not yours)'}
                     </MenuItem>
                   </>
                 )}

@@ -194,7 +194,7 @@ export const TOPICS: Topic[] = [
     uses: [
       'A finance or hiring folder only the right people can open',
       'Read-only access for contractors and advisors',
-      'Only admins can delete team files or remove a connection',
+      'Members delete only what they made, and admins can delete anything',
     ],
     ask: ['Share my launch email draft with the team.', 'Who can see /team/finance?'],
     demo: () => (

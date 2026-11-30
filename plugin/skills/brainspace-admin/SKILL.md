@@ -9,8 +9,8 @@ description: Use when managing a Brainspace workspace, such as inviting people, 
 
 | Role | Can |
 | --- | --- |
-| admin | Everything: delete team files, manage members and roles, remove connections, restrict connection access. |
-| member | Read and edit everything, promote, upload, add connections, invite members and viewers. No destructive actions. |
+| admin | Everything: delete any team file, manage members and roles, remove connections, restrict connection access. |
+| member | Read and edit everything, promote, upload, add connections, invite members and viewers. Delete only the team files they created. |
 | viewer | Read the team space and use read-only connection tools. |
 
 Every workspace keeps at least one admin.

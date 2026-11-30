@@ -1,7 +1,7 @@
 import { aliasedTable, and, asc, desc, eq, gt, inArray, isNotNull, isNull, like, or, sql } from 'drizzle-orm'
 import { createTwoFilesPatch } from 'diff'
 import type { Actor } from '../actor'
-import { TEAM, canDeleteInSpace, canReadSpace, canWriteSpace } from '../actor'
+import { TEAM, canDeleteInSpace, canReadSpace, canTrash, canWriteSpace } from '../actor'
 import { hmacSign, newId, sha256Hex } from '../crypto'
 import { activity, batch, getDb, node, nodeVersion, raw, uploadLink, user } from '../db'
 import { appUrl, background, getEnv } from '../env'
@@ -77,6 +77,8 @@ export type NodeInfo = {
   hasNotes?: boolean
   /** An .html doc marked as an artifact: the app runs it as a live page (services/artifacts). */
   artifact?: boolean
+  /** You can move it to the trash. A folder can still be refused if it holds other people's work. */
+  canDelete: boolean
 }
 
 export function nodeInfo(actor: Actor, n: NodeRow): NodeInfo {
@@ -99,6 +101,7 @@ export function nodeInfo(actor: Actor, n: NodeRow): NodeInfo {
     readBy: n.readBy,
     flowReadCount: n.flowReadCount,
     flowReadAt: n.flowReadAt?.getTime() ?? null,
+    canDelete: canTrash(actor, n),
     ...(n.spaceId === TEAM && n.accessUsers ? { restricted: true } : {}),
     ...(n.kind === 'folder' && n.notes ? { hasNotes: true } : {}),
     ...(n.kind === 'doc' && n.mimeType === 'text/html' && isArtifactHtml(n.content) ? { artifact: true } : {}),
@@ -1530,16 +1533,17 @@ async function protectStatements(actor: Actor, root: string, nodes: NodeRow[]) {
 
 export async function trash(actor: Actor, fullPath: string) {
   const { node: n } = await requireNode(actor, fullPath)
-  if (!canDeleteInSpace(actor, n.spaceId)) {
-    throw forbidden(
-      n.spaceId === TEAM
-        ? 'Only admins can delete files from the team space.'
-        : 'Your role is read-only, so you cannot delete files.',
-      n.spaceId === TEAM ? 'Ask an admin to delete it, or move it into an /team/archive folder instead.' : undefined,
-    )
+  const askAdmin = 'Ask an admin to delete it, or move it into an /team/archive folder instead.'
+  if (!canTrash(actor, n)) {
+    if (n.spaceId !== TEAM || actor.role === 'viewer') throw forbidden('Your role is read-only, so you cannot delete files.')
+    throw forbidden('In the team space you can delete only what you created. Someone else created this.', askAdmin)
   }
   const nodes = await subtree(actor, n)
   await assertSeesAll(actor, nodes, 'delete it', displayPath(actor, n.spaceId, n.path))
+  // A member's own folder can hold other people's work, which is not theirs to delete.
+  if (!canDeleteInSpace(actor, n.spaceId) && nodes.some((x) => x.createdBy !== actor.userId)) {
+    throw forbidden('This folder holds things other people created, so only an admin can delete it whole.', askAdmin)
+  }
   // Stamp who could see each item, so it stays protected in the trash whatever
   // happens to the restricted folder above it later.
   const team = n.spaceId === TEAM
@@ -1598,6 +1602,8 @@ export async function listTrash(actor: Actor) {
     .slice(0, 200)
     .map((r) => ({
       ...nodeInfo(actor, r.n),
+      // Already in the trash.
+      canDelete: false,
       deletedAt: r.n.deletedAt!.getTime(),
       deletedBy: r.deletedByName ?? r.n.deletedBy,
       canRestore: canWriteSpace(actor, r.n.spaceId),
