@@ -642,3 +642,16 @@ export async function postInThread(b: Pick<BotRow, 'workspaceId' | 'name'>, a: P
   const r = await slackApi(app.token, 'chat.postMessage', { channel: a.channel, ...(a.threadTs ? { thread_ts: a.threadTs } : {}), markdown_text: md, username: b.name, unfurl_links: false, unfurl_media: false })
   return String(r.ts)
 }
+
+/** How the bot's message reads while the answer is on its way. */
+export const working = (doing: string) => `_${doing}…_`
+
+/**
+ * Rewrite the bot's waiting message with what it is doing now. Unlike postInThread
+ * it never posts a new message: if Slack won't take the edit, the old line stays.
+ */
+export async function showProgress(b: Pick<BotRow, 'workspaceId'>, a: Pick<SlackAsk, 'connectionId' | 'channel'>, ts: string, doing: string) {
+  const app = await slackAppFor(b.workspaceId, a.connectionId)
+  if (!app) return
+  await slackApi(app.token, 'chat.update', { channel: a.channel, ts, markdown_text: working(doing) })
+}

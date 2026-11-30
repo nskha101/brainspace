@@ -21,7 +21,8 @@ import { describeCron } from '../services/flows'
 import type { SlackAsk } from '../services/slack-bots'
 import { appLink } from '../env'
 import { errorText, runLoop, type OwnTools } from './loop'
-import { currentRole, ownerCanUseSlack, postInThread, refusal } from '../services/slack-bots'
+import { stepLabel, type Step } from './progress'
+import { currentRole, ownerCanUseSlack, postInThread, refusal, showProgress, working } from '../services/slack-bots'
 import { slackAppFor } from '../services/connections'
 
 /**
@@ -46,6 +47,8 @@ const MAX_BATCH_CHARS = 300_000
 const MAX_INPUT_CHARS = 60_000
 /** Slack requests held while the bot is busy. */
 const MAX_SLACK_WAITING = 30
+/** The least time between two edits of a waiting message. Slack allows about 50 edits a minute. */
+const SLACK_PROGRESS_GAP_MS = 1500
 
 const clipInput = (s: string) => (s.length > MAX_INPUT_CHARS ? `${s.slice(0, MAX_INPUT_CHARS)}\n[Cut off: ${s.length.toLocaleString()} characters in all.]` : s)
 
@@ -231,8 +234,9 @@ export class BrainBot extends Agent<Env, State> {
 
   /**
    * Someone asked the bot something in Slack (src/server/services/slack-bots.ts).
-   * It says it's on it in the thread right away, then answers there when the run
-   * finishes. Asks that land while it's busy wait their turn, one run each.
+   * It says it's on it in the thread right away, keeps that message saying what the
+   * run is doing, then puts the answer in its place when the run finishes. Asks that
+   * land while it's busy wait their turn, one run each.
    */
   async askSlack(ask: SlackAsk) {
     this.slackTable()
@@ -247,7 +251,7 @@ export class BrainBot extends Agent<Env, State> {
     const fresh = this.sql<{ id: number }>`insert into slack_ask (key, at, body, state) values (${ask.key}, ${Date.now()}, ${JSON.stringify(ask)}, 'waiting') on conflict (key) do nothing returning id`
     if (!fresh.length) return { status: 'duplicate' as const }
     const id = fresh[0]!.id
-    const placeholder = await postInThread(b, ask, '_Working on it…_').catch((err) => {
+    const placeholder = await postInThread(b, ask, working('On it')).catch((err) => {
       console.warn('[bots] could not post in Slack', this.name, (err as Error).message)
       return null
     })
@@ -372,6 +376,34 @@ export class BrainBot extends Agent<Env, State> {
     }
   }
 
+  /**
+   * Keeps the waiting message in Slack saying what the run is doing: "Searching docs…",
+   * "Using hubspot…". Each edit is awaited, so the last one has landed before the answer
+   * replaces the message. Edits are kept a little apart, and one that would come too
+   * soon is dropped, as the next step is never far behind.
+   */
+  private slackProgress(b: BotRow, runId: string) {
+    const [row] = this.sql<{ body: string; placeholder: string | null }>`select body, placeholder from slack_ask where run_id = ${runId} and state = 'running'`
+    if (!row?.placeholder) return undefined
+    const ask = JSON.parse(row.body) as SlackAsk
+    const ts = row.placeholder
+    let shown = ''
+    let next = 0
+    const show = async (doing: string) => {
+      if (doing === shown || Date.now() < next) return
+      shown = doing
+      next = Date.now() + SLACK_PROGRESS_GAP_MS
+      try {
+        await showProgress(b, ask, ts, doing)
+      } catch (err) {
+        // Slack is refusing edits (a rate limit, most likely). Leave the message alone for a while.
+        next = Date.now() + 30_000
+        console.warn('[bots] could not show progress in Slack', this.name, (err as Error).message)
+      }
+    }
+    return (steps: Step[]) => show(stepLabel(steps))
+  }
+
   /** A minute after Slack refused an answer: try the ones still owed. */
   async retrySlack() {
     await this.drain()
@@ -465,6 +497,9 @@ export class BrainBot extends Agent<Env, State> {
         },
         run_subagents: (args) => this.fanOut(b, runId, args.tasks),
       }
+      const onStep = run.trigger === 'slack' ? this.slackProgress(b, runId) : undefined
+      // No steps yet reads as "Thinking…": the run has its turn now, which matters to someone who was told it was busy.
+      await onStep?.([])
       const summary = await runLoop({
         bot: b,
         actor,
@@ -473,6 +508,7 @@ export class BrainBot extends Agent<Env, State> {
         system: general ? generalPrompt(b, owner, actor.workspaceName, this.state.memory) : systemPrompt(b, owner, this.state.memory),
         task: taskFor(run, general ? owner : undefined),
         own,
+        onStep,
       })
       const done = await finishRun(b, runId, { status: 'succeeded', summary })
       // One activity row per run, written at the end. The run page has every step, so the calls

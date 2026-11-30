@@ -4,6 +4,7 @@ import { chatTools, modelSeesImages, type ContentPart, type ToolImage, type Tool
 import { eq } from 'drizzle-orm'
 import { botRun, getDb } from '../db'
 import { addEvent, addUsage, isWorkspaceBot, runStatus, scopeOf, type BotRow } from '../services/bots'
+import type { Step } from './progress'
 import { callTool, toolSpecs } from './tools'
 
 /** One model turn plus the tool calls it asks for, repeated until the model answers in plain text. */
@@ -37,6 +38,8 @@ export async function runLoop(opts: {
   subagent?: string
   /** Tools the calling agent handles itself (memory, subagents). */
   own?: OwnTools
+  /** Told which tools a turn is about to call, before it calls them. It must not throw. */
+  onStep?: (steps: Step[]) => Promise<void>
 }): Promise<string> {
   const { bot, runId } = opts
   const [run] = await getDb().select({ startedBy: botRun.startedBy }).from(botRun).where(eq(botRun.id, runId))
@@ -69,6 +72,16 @@ export async function runLoop(opts: {
       content: res.text || null,
       tool_calls: res.calls.map((c) => ({ id: c.id, type: 'function', function: { name: c.name, arguments: c.arguments } })),
     })
+    await opts.onStep?.(
+      res.calls.map((c) => {
+        let args: Record<string, unknown> = {}
+        try {
+          const parsed: unknown = JSON.parse(c.arguments || '{}')
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) args = parsed as Record<string, unknown>
+        } catch {}
+        return { name: c.name, args }
+      }),
+    )
     // Pictures can't ride in a tool result, so they follow the turn's results as one message.
     const pictures: ToolImage[] = []
     for (const call of res.calls) {
