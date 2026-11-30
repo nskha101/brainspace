@@ -40,6 +40,8 @@ export async function runLoop(opts: {
   own?: OwnTools
   /** Told which tools a turn is about to call, before it calls them. It must not throw. */
   onStep?: (steps: Step[]) => Promise<void>
+  /** What the person who asked has added since the last time this was called, as messages for the model. It must not throw. */
+  more?: () => Promise<string[]>
 }): Promise<string> {
   const { bot, runId } = opts
   const [run] = await getDb().select({ startedBy: botRun.startedBy }).from(botRun).where(eq(botRun.id, runId))
@@ -58,13 +60,19 @@ export async function runLoop(opts: {
   for (let turn = 0; turn < turns; turn++) {
     if ((await runStatus(runId)) !== 'running') throw new AppError('conflict', 'The run was cancelled.')
     const last = turn === turns - 1 || Date.now() - started > BUDGET_MS
+    for (const added of (await opts.more?.()) ?? []) messages.push({ role: 'user', content: added })
     if (last) messages.push({ role: 'user', content: 'You are out of time for this run. Do not call any more tools. Say what you finished and what is left.' })
     const res = await chatTools(bot.workspaceId, { model: opts.model, messages, tools: last ? [] : tools })
     await addUsage(runId, res.tokens)
     if (!res.calls.length || last) {
       const text = res.text.trim()
       if (text) await addEvent(bot, runId, { kind: 'say', agent, output: text })
-      return text || 'Finished without a summary.'
+      // They added something while this answer was being written: it isn't the answer yet.
+      const added = last ? [] : ((await opts.more?.()) ?? [])
+      if (!added.length) return text || 'Finished without a summary.'
+      if (text) messages.push({ role: 'assistant', content: text })
+      for (const a of added) messages.push({ role: 'user', content: a })
+      continue
     }
     if (res.text.trim()) await addEvent(bot, runId, { kind: 'say', agent, output: res.text.trim() })
     messages.push({

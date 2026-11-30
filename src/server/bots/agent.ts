@@ -49,6 +49,8 @@ const MAX_INPUT_CHARS = 60_000
 const MAX_SLACK_WAITING = 30
 /** The least time between two edits of a waiting message. Slack allows about 50 edits a minute. */
 const SLACK_PROGRESS_GAP_MS = 1500
+/** The most messages one Slack request takes on after it was asked. Past this, a new message is a request of its own. */
+const MAX_SLACK_FOLLOW_UPS = 10
 
 const clipInput = (s: string) => (s.length > MAX_INPUT_CHARS ? `${s.slice(0, MAX_INPUT_CHARS)}\n[Cut off: ${s.length.toLocaleString()} characters in all.]` : s)
 
@@ -100,6 +102,20 @@ function taskFor(run: { trigger: string; prompt: string | null; input: string | 
   }
   const who = run.trigger === 'schedule' ? 'This is a scheduled run.' : 'Someone started this run by hand.'
   return run.prompt ? `${who} For this run, also take this request into account:\n${run.prompt}` : `${who} Carry out your instructions.`
+}
+
+/** What a run is told when the person who asked adds to their request while it is working. */
+function followUpFor(ask: SlackAsk) {
+  let ctx: { from?: string; files?: unknown } = {}
+  try {
+    ctx = JSON.parse(ask.input)
+  } catch {}
+  return [
+    `While you were working, ${ctx.from ?? 'the person who asked'} added this ${ask.threadTs ? 'in the same Slack thread' : 'in the same direct message'}:`,
+    `<<<REQUEST\n${clipInput(ask.request)}\nREQUEST>>>`,
+    ...(ctx.files ? [`Their message has files attached: ${JSON.stringify(ctx.files)}`] : []),
+    'It may add to, change or correct what they asked. Carry on from where you are and take it into account. Your final reply answers everything they have asked, in one message.',
+  ].join('\n\n')
 }
 
 function now(tz: string) {
@@ -236,7 +252,8 @@ export class BrainBot extends Agent<Env, State> {
    * Someone asked the bot something in Slack (src/server/services/slack-bots.ts).
    * It says it's on it in the thread right away, keeps that message saying what the
    * run is doing, then puts the answer in its place when the run finishes. Asks that
-   * land while it's busy wait their turn, one run each.
+   * land while it's busy wait their turn, one run each, except that more from the same
+   * person in the same thread joins the request they already have open.
    */
   async askSlack(ask: SlackAsk) {
     this.slackTable()
@@ -248,6 +265,14 @@ export class BrainBot extends Agent<Env, State> {
       return { status: 'full' as const }
     }
     // Slack can deliver one message twice. It gets one answer.
+    if (this.sql`select id from slack_follow_up where key = ${ask.key}`.length || this.sql`select id from slack_ask where key = ${ask.key}`.length) return { status: 'duplicate' as const }
+    // More from the same person in the same place, while their request is waiting or being worked on,
+    // is part of that request. The run picks it up at its next turn (see slackRun).
+    const open = this.openAsk(ask)
+    if (open) {
+      this.sql`insert into slack_follow_up (key, ask_id, at, body) values (${ask.key}, ${open.id}, ${Date.now()}, ${JSON.stringify(ask)})`
+      return { status: 'joined' as const, runId: open.run_id }
+    }
     const fresh = this.sql<{ id: number }>`insert into slack_ask (key, at, body, state) values (${ask.key}, ${Date.now()}, ${JSON.stringify(ask)}, 'waiting') on conflict (key) do nothing returning id`
     if (!fresh.length) return { status: 'duplicate' as const }
     const id = fresh[0]!.id
@@ -266,10 +291,27 @@ export class BrainBot extends Agent<Env, State> {
 
   /**
    * Slack requests: waiting (no run yet), running (a run is answering it), done
-   * (answered; kept a day so a redelivered event isn't asked twice).
+   * (answered; kept a day so a redelivered event isn't asked twice). A follow-up is a
+   * later message that joined a request, and is taken once the run has been handed it.
    */
   private slackTable() {
     this.sql`create table if not exists slack_ask (id integer primary key autoincrement, key text not null unique, at integer not null, body text not null, state text not null default 'waiting', placeholder text, run_id text, tries integer not null default 0)`
+    this.sql`create table if not exists slack_follow_up (id integer primary key autoincrement, key text not null unique, ask_id integer not null, at integer not null, body text not null, taken integer not null default 0)`
+  }
+
+  /**
+   * The request a new message belongs to, if there is one: same person, same thread
+   * (or the same DM outside threads), not answered yet. Only the same person, since
+   * a run can act with the access of whoever asked.
+   */
+  private openAsk(ask: SlackAsk) {
+    for (const r of this.sql<{ id: number; body: string; run_id: string | null }>`select id, body, run_id from slack_ask where state in ('waiting', 'running') order by id desc`) {
+      const a = JSON.parse(r.body) as SlackAsk
+      if (a.channel !== ask.channel || a.threadTs !== ask.threadTs || a.userId !== ask.userId || a.connectionId !== ask.connectionId) continue
+      const [n] = this.sql<{ n: number }>`select count(*) as n from slack_follow_up where ask_id = ${r.id}`
+      return (n?.n ?? 0) < MAX_SLACK_FOLLOW_UPS ? r : null
+    }
+    return null
   }
 
   private draining: Promise<unknown> = Promise.resolve()
@@ -289,6 +331,7 @@ export class BrainBot extends Agent<Env, State> {
   private async drainSlack(): Promise<string | null> {
     this.slackTable()
     this.sql`delete from slack_ask where state = 'done' and at < ${Date.now() - 86_400_000}`
+    this.sql`delete from slack_follow_up where ask_id not in (select id from slack_ask)`
     // Answer for runs that ended without getting to (the agent was evicted mid-run, say).
     for (const r of this.sql<{ run_id: string }>`select run_id from slack_ask where state = 'running'`) {
       const [run] = await getDb().select({ status: botRun.status }).from(botRun).where(eq(botRun.id, r.run_id))
@@ -335,7 +378,9 @@ export class BrainBot extends Agent<Env, State> {
       }
       const runId = await beginRun(b, { trigger: 'slack', startedBy: ask.userId, prompt: ask.request, input: ask.input })
       if (!runId) return null
-      this.sql`update slack_ask set state = 'running', run_id = ${runId} where id = ${next.id}`
+      // A request with no waiting message yet: one that was a follow-up, or whose first post Slack refused.
+      const placeholder = next.placeholder ?? (await postInThread(b, ask, working('On it')).catch(() => null))
+      this.sql`update slack_ask set state = 'running', run_id = ${runId}, placeholder = ${placeholder} where id = ${next.id}`
       void this.runFiber(`run:${runId}`, () => this.execute(runId))
       return runId
     }
@@ -351,6 +396,11 @@ export class BrainBot extends Agent<Env, State> {
     if (!row) return
     // Claimed before any await, so it is answered once.
     this.sql`update slack_ask set state = 'answering' where id = ${row.id}`
+    // Follow-ups that came too late for the run to see become requests of their own, in the order they were sent.
+    for (const f of this.sql<{ id: number; key: string; at: number; body: string }>`select id, key, at, body from slack_follow_up where ask_id = ${row.id} and taken = 0 order by id`) {
+      this.sql`delete from slack_follow_up where id = ${f.id}`
+      this.sql`insert into slack_ask (key, at, body, state) values (${f.key}, ${f.at}, ${f.body}, 'waiting') on conflict (key) do nothing`
+    }
     const ask = JSON.parse(row.body) as SlackAsk
     const b = await loadBot(this.name)
     const [run] = await getDb().select().from(botRun).where(eq(botRun.id, runId))
@@ -377,31 +427,48 @@ export class BrainBot extends Agent<Env, State> {
   }
 
   /**
-   * Keeps the waiting message in Slack saying what the run is doing: "Searching docs…",
+   * What a run for a Slack request has that other runs don't.
+   *
+   * onStep keeps the waiting message saying what the run is doing: "Searching docs…",
    * "Using hubspot…". Each edit is awaited, so the last one has landed before the answer
    * replaces the message. Edits are kept a little apart, and one that would come too
    * soon is dropped, as the next step is never far behind.
+   *
+   * more hands over what the person has added since the run last looked.
    */
-  private slackProgress(b: BotRow, runId: string) {
-    const [row] = this.sql<{ body: string; placeholder: string | null }>`select body, placeholder from slack_ask where run_id = ${runId} and state = 'running'`
-    if (!row?.placeholder) return undefined
+  private slackRun(b: BotRow, runId: string) {
+    const [row] = this.sql<{ id: number; body: string; placeholder: string | null }>`select id, body, placeholder from slack_ask where run_id = ${runId} and state = 'running'`
+    if (!row) return {}
     const ask = JSON.parse(row.body) as SlackAsk
     const ts = row.placeholder
     let shown = ''
     let next = 0
-    const show = async (doing: string) => {
-      if (doing === shown || Date.now() < next) return
+    let quietUntil = 0
+    /** must: show it even if the last edit was a moment ago. */
+    const show = async (doing: string, must = false) => {
+      if (!ts || doing === shown || Date.now() < (must ? quietUntil : next)) return
       shown = doing
       next = Date.now() + SLACK_PROGRESS_GAP_MS
       try {
         await showProgress(b, ask, ts, doing)
       } catch (err) {
         // Slack is refusing edits (a rate limit, most likely). Leave the message alone for a while.
-        next = Date.now() + 30_000
+        next = quietUntil = Date.now() + 30_000
         console.warn('[bots] could not show progress in Slack', this.name, (err as Error).message)
       }
     }
-    return (steps: Step[]) => show(stepLabel(steps))
+    const more = async () => {
+      const added = this.sql<{ body: string }>`select body from slack_follow_up where ask_id = ${row.id} and taken = 0 order by id`
+      if (!added.length) return []
+      // Marked before any await, so each is handed over once.
+      this.sql`update slack_follow_up set taken = 1 where ask_id = ${row.id} and taken = 0`
+      const asks = added.map((f) => JSON.parse(f.body) as SlackAsk)
+      for (const a of asks) await addEvent(b, runId, { kind: 'note', output: `Added in Slack while this was running: ${a.request}` }).catch(() => {})
+      // The only sign they get that the message was seen before the answer comes.
+      await show(asks.length > 1 ? 'Reading your follow-ups' : 'Reading your follow-up', true)
+      return asks.map(followUpFor)
+    }
+    return { onStep: (steps: Step[]) => show(stepLabel(steps)), more }
   }
 
   /** A minute after Slack refused an answer: try the ones still owed. */
@@ -497,7 +564,7 @@ export class BrainBot extends Agent<Env, State> {
         },
         run_subagents: (args) => this.fanOut(b, runId, args.tasks),
       }
-      const onStep = run.trigger === 'slack' ? this.slackProgress(b, runId) : undefined
+      const { onStep, more } = run.trigger === 'slack' ? this.slackRun(b, runId) : {}
       // No steps yet reads as "Thinking…": the run has its turn now, which matters to someone who was told it was busy.
       await onStep?.([])
       const summary = await runLoop({
@@ -509,6 +576,7 @@ export class BrainBot extends Agent<Env, State> {
         task: taskFor(run, general ? owner : undefined),
         own,
         onStep,
+        more,
       })
       const done = await finishRun(b, runId, { status: 'succeeded', summary })
       // One activity row per run, written at the end. The run page has every step, so the calls
