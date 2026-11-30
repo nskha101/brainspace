@@ -621,7 +621,7 @@ export async function startOAuth(actor: Actor, connOrId: ConnRow | string) {
   if (conn.credentialMode === 'shared') await requireCredentialEditor(actor, conn)
   if (conn.type === 'slack') return startSlackInstall(actor, conn)
   if (conn.type === 'gdrive') return startGoogleAuth(actor, conn)
-  if (isContextDevOAuth(conn)) return startContextDevAuth(actor, conn)
+  if (canSignInWithContextDev(conn)) return startContextDevAuth(actor, conn)
   if (conn.authType !== 'oauth') throw invalid(`${conn.name} doesn't use OAuth.`)
   if (conn.credentialMode === 'shared') requireRole(actor, 'member', 'authorize shared connections')
   const key = credentialKey(conn, actor.userId)
@@ -652,7 +652,7 @@ export async function finishOAuth(state: string, code: string, opts: { userId?: 
   if (!conn) throw notFound('Connection')
   if (conn.type === 'slack') return finishSlackInstall(conn, cred.data, code, opts.userId)
   if (conn.type === 'gdrive') return finishGoogleAuth(conn, cred, code, opts.userId)
-  if (isContextDevOAuth(conn)) return finishContextDevAuth(conn, cred, code, opts.userId)
+  if (canSignInWithContextDev(conn)) return finishContextDevAuth(conn, cred, code, opts.userId)
   const provider = await makeProvider(conn, cred.userId)
   await mcpAuth(provider, { serverUrl: conn.url, authorizationCode: code, iss: opts.iss, scope: conn.oauthScope ?? undefined })
   await db
@@ -891,6 +891,11 @@ function isContextDevOAuth(conn: ConnRow) {
   return conn.presetId === 'context-dev' && conn.authType === 'oauth'
 }
 
+/** A Context.dev connection on an API key can move to a sign-in. The key keeps working until the sign-in lands. */
+function canSignInWithContextDev(conn: ConnRow) {
+  return conn.presetId === 'context-dev' && (conn.authType === 'oauth' || conn.authType === 'bearer')
+}
+
 /** The Context.dev OAuth app to sign in with: the connection's own, or this server's (CONTEXT_DEV_OAUTH_CLIENT_ID / _SECRET). */
 async function contextDevClient(encryptedClient: string | null) {
   const own = await decryptJson<{ clientId: string; clientSecret?: string }>(encryptedClient)
@@ -952,9 +957,13 @@ async function finishContextDevAuth(conn: ConnRow, cred: typeof connectionCreden
   if (!client) throw contextDevAppMissing()
   const tokens = await exchangeContextDevCode(client, { code, codeVerifier: pending.codeVerifier, redirectUri: callbackUrl() })
   await saveCredential(conn, cred.userId, { contextDev: tokens }, null)
-  // The account it replaces, if any, no longer backs this connection.
-  const old = pending.contextDev?.refreshToken
-  if (old) background(revokeContextDevToken(old))
+  if (conn.authType !== 'oauth') {
+    // It was on an API key until now. The sign-in replaces it.
+    await getDb().update(connection).set({ authType: 'oauth', status: 'active', statusMessage: null, updatedAt: new Date() }).where(eq(connection.id, conn.id))
+    conn = { ...conn, authType: 'oauth' }
+  }
+  // The old sign-in, if any, isn't revoked: when the same account signs in again,
+  // Context.dev may count both as one connection, and revoking would end the new one.
   if (conn.credentialMode === 'shared') await markStatus(conn, 'active', null)
   background(fetchTools(conn, cred.userId).then((fetched) => cacheTools(conn, fetched)))
   return { connectionId: conn.id, workspaceId: conn.workspaceId, name: tokens.email ? `${conn.name} (${tokens.email})` : conn.name }

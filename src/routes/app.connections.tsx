@@ -304,6 +304,21 @@ function ConnectionDetail({ conn, data, onClose }: { conn: Conn; data: Data; onC
               {conn.credentialMode === 'per_user' ? 'Connect my account' : 'Sign in'}
             </Button>
           )}
+          {conn.presetId === 'context-dev' && conn.authType === 'bearer' && data.contextDevAppReady && canEdit && (
+            <Button
+              size="sm"
+              loading={busy === 'auth'}
+              onClick={() =>
+                act('auth', async () => {
+                  const r = await authorizeConnectionFn({ data: { id: conn.id } })
+                  rememberConnectReturn()
+                  if (r.url) window.location.href = r.url
+                })
+              }
+            >
+              Sign in with Context.dev instead
+            </Button>
+          )}
           {conn.type === 'mcp' && conn.usable && (
             <Button size="sm" loading={busy === 'test'} onClick={() => act('test', () => testConnectionFn({ data: { id: conn.id } }), 'Connection works')}>
               <RefreshCw className="size-3.5" /> Test and refresh tools
