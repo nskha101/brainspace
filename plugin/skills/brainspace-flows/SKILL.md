@@ -187,7 +187,7 @@ export default defineFlow(async ({ step, connections, bots }) => {
 - The bot acts as its owner with its own tools, paths and connections, not the flow's `uses`. The flow only decides when it runs and what it is handed.
 - `input` (a string or any JSON, up to 100 KB) reaches the bot as data for that run. Only a flow that runs as the bot's owner may pass input; anyone else's run can start a team bot but hand it nothing.
 - Team flows only run team bots, including ones shared with only certain people. A private flow prefers its owner's own bot with that name.
-- A bot does one run at a time. If it's busy, the step waits and retries.
+- A bot does one job at a time (a flow step, a scheduled run or a webhook batch). If it's busy with one, the step waits and retries.
 - In a test run the call is recorded and the bot isn't started, so `summary` is a placeholder.
 - When the flow run ends or is cancelled, a bot run it started is cancelled too.
 

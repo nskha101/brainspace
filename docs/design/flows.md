@@ -303,7 +303,7 @@ The differences from a subflow:
 - **Input is owner-only.** A flow run may hand the bot input only when it runs as the bot's owner. The bot sees it fenced off as data.
 - **Team flows only run team bots.** A bot shared with named people reads Slack as its owner in a flow run only when everyone who can see the flow can also see the bot, because what the bot returns is kept in the flow's run.
 - **Test runs don't start the bot.** The call is captured like a write.
-- **A busy bot is retried.** A bot does one run at a time, so the start step retries with backoff.
+- **A busy bot is retried.** A bot does one job at a time (a flow step, a scheduled run or a webhook batch), so the start step retries with backoff. Requests people make in Slack don't hold it up.
 - A bot run still going when its flow run ends is cancelled.
 
 ## Secrets

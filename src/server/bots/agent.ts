@@ -45,12 +45,15 @@ const MAX_BATCH_EVENTS = 50
 const MAX_BATCH_CHARS = 300_000
 /** How much of what a webhook or a flow sent is put in front of the model. */
 const MAX_INPUT_CHARS = 60_000
-/** Slack requests held while the bot is busy. */
+/** Slack requests held while the bot is answering as many as it does at once. */
 const MAX_SLACK_WAITING = 30
 /** The least time between two edits of a waiting message. Slack allows about 50 edits a minute. */
 const SLACK_PROGRESS_GAP_MS = 1500
 /** The most messages one Slack request takes on after it was asked. Past this, a new message is a request of its own. */
 const MAX_SLACK_FOLLOW_UPS = 10
+
+/** Who asked and where. Messages with the same one are the same conversation with the bot. */
+const placeOf = (a: SlackAsk) => [a.connectionId, a.channel, a.threadTs ?? '', a.userId].join('|')
 
 const clipInput = (s: string) => (s.length > MAX_INPUT_CHARS ? `${s.slice(0, MAX_INPUT_CHARS)}\n[Cut off: ${s.length.toLocaleString()} characters in all.]` : s)
 
@@ -214,7 +217,7 @@ export class BrainBot extends Agent<Env, State> {
       return
     }
     const runId = await beginRun(b, { trigger: 'schedule' })
-    // Null means the last run is still going: skip this slot.
+    // Null means its last job is still going: skip this slot.
     if (runId) void this.runFiber(`run:${runId}`, () => this.execute(runId))
   }
 
@@ -236,8 +239,8 @@ export class BrainBot extends Agent<Env, State> {
 
   /**
    * A webhook event arrived. It goes in the inbox, and a run starts if the bot
-   * is free. Events that land while it is busy wait, and the next run takes
-   * them all at once, so a burst costs one run and loses nothing.
+   * has no job going. Events that land while it has one wait, and the next run
+   * takes them all at once, so a burst costs one run and loses nothing.
    */
   async wake(body: string) {
     this.sql`create table if not exists inbox (id integer primary key autoincrement, at integer not null, body text not null)`
@@ -251,9 +254,10 @@ export class BrainBot extends Agent<Env, State> {
   /**
    * Someone asked the bot something in Slack (src/server/services/slack-bots.ts).
    * It says it's on it in the thread right away, keeps that message saying what the
-   * run is doing, then puts the answer in its place when the run finishes. Asks that
-   * land while it's busy wait their turn, one run each, except that more from the same
-   * person in the same thread joins the request they already have open.
+   * run is doing, then puts the answer in its place when the run finishes. Each ask is
+   * a run of its own, and a few run at once (MAX_REQUESTS_AT_ONCE). Asks past that wait
+   * their turn. More from the same person in the same thread joins the request they
+   * already have open.
    */
   async askSlack(ask: SlackAsk) {
     this.slackTable()
@@ -284,7 +288,7 @@ export class BrainBot extends Agent<Env, State> {
     await this.drain()
     const [mine] = this.sql<{ state: string; run_id: string | null }>`select state, run_id from slack_ask where id = ${id}`
     if (mine?.state === 'waiting' && placeholder) {
-      await postInThread(b, ask, "_Busy with another run. I'll answer here when it's done._", placeholder).catch(() => {})
+      await postInThread(b, ask, "_I'm busy with other requests. I'll answer here as soon as one is done._", placeholder).catch(() => {})
     }
     return { status: mine?.state === 'waiting' ? ('waiting' as const) : ('started' as const), runId: mine?.run_id ?? null }
   }
@@ -307,7 +311,7 @@ export class BrainBot extends Agent<Env, State> {
   private openAsk(ask: SlackAsk) {
     for (const r of this.sql<{ id: number; body: string; run_id: string | null }>`select id, body, run_id from slack_ask where state in ('waiting', 'running') order by id desc`) {
       const a = JSON.parse(r.body) as SlackAsk
-      if (a.channel !== ask.channel || a.threadTs !== ask.threadTs || a.userId !== ask.userId || a.connectionId !== ask.connectionId) continue
+      if (placeOf(a) !== placeOf(ask)) continue
       const [n] = this.sql<{ n: number }>`select count(*) as n from slack_follow_up where ask_id = ${r.id}`
       return (n?.n ?? 0) < MAX_SLACK_FOLLOW_UPS ? r : null
     }
@@ -317,18 +321,23 @@ export class BrainBot extends Agent<Env, State> {
   private draining: Promise<unknown> = Promise.resolve()
 
   /**
-   * Start the next run: webhook events first, then Slack requests. Returns null when
-   * there is nothing, or the bot is busy or can't run. One drain at a time, so two
-   * can't both take the same request between their awaits.
+   * Start what can start now: a run for the webhook events that are waiting, and a
+   * run for each waiting Slack request the bot has room for. Returns the webhook run
+   * it started, if any. One drain at a time, so two can't both take the same request
+   * between their awaits.
    */
   private drain(): Promise<string | null> {
-    const next = this.draining.then(async () => (await this.drainWebhooks()) ?? (await this.drainSlack()))
+    const next = this.draining.then(async () => {
+      const runId = await this.drainWebhooks()
+      await this.drainSlack()
+      return runId
+    })
     this.draining = next.catch(() => {})
     return next
   }
 
-  /** The next Slack request, as a run of its own. */
-  private async drainSlack(): Promise<string | null> {
+  /** Start a run for each waiting Slack request, oldest first, until the bot is answering as many as it does at once. */
+  private async drainSlack(): Promise<void> {
     this.slackTable()
     this.sql`delete from slack_ask where state = 'done' and at < ${Date.now() - 86_400_000}`
     this.sql`delete from slack_follow_up where ask_id not in (select id from slack_ask)`
@@ -337,52 +346,56 @@ export class BrainBot extends Agent<Env, State> {
       const [run] = await getDb().select({ status: botRun.status }).from(botRun).where(eq(botRun.id, r.run_id))
       if (!run || (run.status !== 'queued' && run.status !== 'running')) await this.answerSlack(r.run_id)
     }
+    type Waiting = { id: number; body: string; placeholder: string | null }
+    const waiting = () => this.sql<Waiting>`select id, body, placeholder from slack_ask where state = 'waiting' order by id`
+    if (!waiting().length) return
     const b = await loadBot(this.name)
-    for (;;) {
-      const [next] = this.sql<{ id: number; body: string; placeholder: string | null }>`select id, body, placeholder from slack_ask where state = 'waiting' order by id limit 1`
-      if (!next) return null
+    const close = async (w: Waiting, why: string) => {
+      this.sql`update slack_ask set state = 'done' where id = ${w.id}`
+      if (b) await postInThread(b, JSON.parse(w.body) as SlackAsk, why, w.placeholder).catch(() => {})
+    }
+    // Every request still waiting gets told why it won't be answered.
+    const dropAll = async (why: string) => {
+      for (const w of waiting()) await close(w, why)
+    }
+    if (!b) return dropAll('This bot was deleted.')
+    if (!b.enabled) return dropAll(`${b.name} was paused, so it won't answer this.`)
+    if (!b.slackEnabled) return dropAll(`${b.name} was taken out of Slack, so it won't answer this.`)
+    if (isWorkspaceBot(b)) {
+      // It answers as the app, for whoever asked, so there is no owner to check.
+      if (!(await slackAppFor(b.workspaceId, b.slackConnectionId))) return dropAll(`${b.name}'s Slack connection was removed, so it won't answer this.`)
+    } else {
+      let owner
+      try {
+        owner = await botActor(b)
+      } catch (err) {
+        await pauseBot(b, errorText(err))
+        await this.sync()
+        return dropAll(`${b.name} can't run: ${errorText(err)}`)
+      }
+      if (!(await ownerCanUseSlack(owner, b))) return dropAll(`${b.name}'s owner can no longer use the Slack connection, so it won't answer this.`)
+    }
+    // One person's requests in one thread are answered in the order they were sent, so a
+    // request waits while an earlier one of theirs is still being worked on there. A row
+    // with tries is a finished run whose answer Slack refused, which holds nothing up.
+    const going = new Set(this.sql<{ body: string }>`select body from slack_ask where state = 'running' and tries = 0`.map((r) => placeOf(JSON.parse(r.body) as SlackAsk)))
+    for (const next of waiting()) {
       const ask = JSON.parse(next.body) as SlackAsk
-      const close = async (id: number, why: string, a: SlackAsk, placeholder: string | null) => {
-        this.sql`update slack_ask set state = 'done' where id = ${id}`
-        if (b) await postInThread(b, a, why, placeholder).catch(() => {})
-      }
-      // Every request still waiting gets told why it won't be answered.
-      const dropAll = async (why: string) => {
-        for (const w of this.sql<{ id: number; body: string; placeholder: string | null }>`select id, body, placeholder from slack_ask where state = 'waiting'`) {
-          await close(w.id, why, JSON.parse(w.body) as SlackAsk, w.placeholder)
-        }
-        return null
-      }
-      if (!b) return dropAll('This bot was deleted.')
-      if (!b.enabled) return dropAll(`${b.name} was paused, so it won't answer this.`)
-      if (!b.slackEnabled) return dropAll(`${b.name} was taken out of Slack, so it won't answer this.`)
-      if (isWorkspaceBot(b)) {
-        // It answers as the app, for whoever asked, so there is no owner to check.
-        if (!(await slackAppFor(b.workspaceId, b.slackConnectionId))) return dropAll(`${b.name}'s Slack connection was removed, so it won't answer this.`)
-      } else {
-        let owner
-        try {
-          owner = await botActor(b)
-        } catch (err) {
-          await pauseBot(b, errorText(err))
-          await this.sync()
-          return dropAll(`${b.name} can't run: ${errorText(err)}`)
-        }
-        if (!(await ownerCanUseSlack(owner, b))) return dropAll(`${b.name}'s owner can no longer use the Slack connection, so it won't answer this.`)
-      }
+      if (going.has(placeOf(ask))) continue
       // Things may have changed while it waited: the person left, or the bot went private.
       const no = refusal(b, await currentRole(b.workspaceId, ask.userId))
       if (no) {
-        await close(next.id, no, ask, next.placeholder)
+        await close(next, no)
         continue
       }
       const runId = await beginRun(b, { trigger: 'slack', startedBy: ask.userId, prompt: ask.request, input: ask.input })
-      if (!runId) return null
+      // No room for another. The rest start as the ones going finish (see execute).
+      if (!runId) return
       // A request with no waiting message yet: one that was a follow-up, or whose first post Slack refused.
       const placeholder = next.placeholder ?? (await postInThread(b, ask, working('On it')).catch(() => null))
       this.sql`update slack_ask set state = 'running', run_id = ${runId}, placeholder = ${placeholder} where id = ${next.id}`
       void this.runFiber(`run:${runId}`, () => this.execute(runId))
-      return runId
+      going.add(placeOf(ask))
     }
   }
 
@@ -556,10 +569,18 @@ export class BrainBot extends Agent<Env, State> {
       if (!(await markRunning(b, runId, model))) return
       const owner = actor.userName
       const general = isWorkspaceBot(b)
+      // The memory as this run last saw it. Runs can overlap, and remember replaces the whole
+      // text, so a save made from an older copy would wipe out what another run just noted.
+      let seen = this.state.memory
       const own: OwnTools = {
         remember: async (args) => {
+          if (this.state.memory !== seen) {
+            seen = this.state.memory
+            return `Not saved: another run changed your memory while you were working. It now reads:\n${seen || '(empty)'}\n\nCall remember again with the whole memory, keeping what that run noted and adding yours.`
+          }
           const memory = String(args.memory ?? '').slice(0, MAX_MEMORY)
           this.setState({ memory })
+          seen = memory
           return 'Saved. You will see this at the start of your next run.'
         },
         run_subagents: (args) => this.fanOut(b, runId, args.tasks),
@@ -572,7 +593,7 @@ export class BrainBot extends Agent<Env, State> {
         actor,
         runId,
         model,
-        system: general ? generalPrompt(b, owner, actor.workspaceName, this.state.memory) : systemPrompt(b, owner, this.state.memory),
+        system: general ? generalPrompt(b, owner, actor.workspaceName, seen) : systemPrompt(b, owner, seen),
         task: taskFor(run, general ? owner : undefined),
         own,
         onStep,

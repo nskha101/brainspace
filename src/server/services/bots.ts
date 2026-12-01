@@ -36,6 +36,8 @@ const MAX_EVENT_TEXT = 6000
 /** The most a webhook or a flow can hand a run. */
 export const MAX_INPUT_BYTES = 100_000
 const MAX_WEBHOOK_RUNS_PER_HOUR = 120
+/** The most requests a bot answers at the same time. More than this wait their turn. */
+export const MAX_REQUESTS_AT_ONCE = 3
 const WEBHOOK_PREFIX = 'bbh_'
 
 // ------------------------------------------------------------------ the workspace bot
@@ -466,6 +468,8 @@ export async function getBot(actor: Actor, ref: string) {
     viewerId: actor.userId,
     canEdit: (b.ownerId === actor.userId || general) && actor.role !== 'viewer',
     canRun: actor.role !== 'viewer',
+    /** It has no room for a run started from its page right now. */
+    busy: !hasRoom(b, 'manual', runs.filter((r) => r.status === 'queued' || r.status === 'running')),
     canManage: (b.ownerId === actor.userId || general || actor.role === 'admin') && actor.role !== 'viewer',
     runs: runs.map((r) => runInfo(r, people)),
   }
@@ -661,8 +665,26 @@ async function failStale(botId: string) {
 }
 
 /**
- * Record a new run, or return null when the bot is already running. Called by
- * the agent for scheduled runs and by runBot for manual ones.
+ * A request is someone asking and waiting on the answer: an ask in Slack, or the
+ * workspace's own bot asked from its page. Every other run is a job, the bot's
+ * own work: a scheduled run, a webhook batch, a flow step, Run now.
+ */
+const isRequest = (b: BotRow, trigger: BotRunRow['trigger']) => trigger === 'slack' || (trigger === 'manual' && isWorkspaceBot(b))
+
+/**
+ * Whether the bot can take one more run of this kind. It does one job at a time,
+ * so a slow scheduled run doesn't pile up on itself and a burst of webhook events
+ * becomes one run. It answers a few requests at once, since they come from
+ * different people about different things, and none of them wait behind a job.
+ */
+function hasRoom(b: BotRow, trigger: BotRunRow['trigger'], active: { trigger: BotRunRow['trigger'] }[]) {
+  const request = isRequest(b, trigger)
+  return active.filter((r) => isRequest(b, r.trigger) === request).length < (request ? MAX_REQUESTS_AT_ONCE : 1)
+}
+
+/**
+ * Record a new run, or return null when the bot has no room for it (see hasRoom).
+ * Called by the agent for scheduled, webhook and Slack runs, and by runBot for manual ones.
  */
 export async function beginRun(
   b: BotRow,
@@ -670,8 +692,8 @@ export async function beginRun(
 ) {
   await failStale(b.id)
   const db = getDb()
-  const [active] = await db.select({ id: botRun.id }).from(botRun).where(and(eq(botRun.botId, b.id), inArray(botRun.status, ['queued', 'running']))).limit(1)
-  if (active) return null
+  const active = await db.select({ trigger: botRun.trigger }).from(botRun).where(and(eq(botRun.botId, b.id), inArray(botRun.status, ['queued', 'running'])))
+  if (!hasRoom(b, opts.trigger, active)) return null
   const id = opts.id ?? newId('brun')
   await db.insert(botRun).values({
     id,
@@ -701,7 +723,11 @@ export async function runBot(actor: Actor, ref: string, opts: { prompt?: string 
   if (prompt && prompt.length > 4000) throw invalid('Keep the request under 4,000 characters.')
   await botActor(b, actor.userId)
   const runId = await beginRun(b, { trigger: 'manual', startedBy: actor.userId, prompt })
-  if (!runId) throw new AppError('conflict', `${b.name} is already running.`, { hint: 'Wait for it to finish (bot_runs), or cancel it with bot_run_cancel.' })
+  if (!runId) {
+    throw general
+      ? new AppError('conflict', `${b.name} is already answering ${MAX_REQUESTS_AT_ONCE} requests.`, { hint: 'Ask again when one of them finishes (bot_runs).' })
+      : new AppError('conflict', `${b.name} is already running.`, { hint: 'Wait for it to finish (bot_runs), or cancel it with bot_run_cancel.' })
+  }
   await (await agent(b.id)).start(runId)
   return { runId, bot: b.name, status: 'queued' as const, next: 'Runs take a minute or more. Check on it with bot_run_get.' }
 }
@@ -794,7 +820,7 @@ export async function handleWebhook(token: string, body: string) {
   return { ok: true, bot: b.name, ...r }
 }
 
-/** Someone asked the bot something in Slack. Its agent answers in the thread, now or after its current run. */
+/** Someone asked the bot something in Slack. Its agent answers in the thread, now or once it has room. */
 export async function askFromSlack(b: BotRow, ask: SlackAsk) {
   return (await agent(b.id)).askSlack(ask)
 }
@@ -853,7 +879,7 @@ export async function startFlowRun(runAs: Actor, parent: { id: string; flowName:
   }
   await botActor(b, runAs.userId)
   const runId = await beginRun(b, { trigger: 'flow', startedBy: runAs.userId, input: text, flowRunId: parent.id, id })
-  if (!runId) throw new AppError('conflict', `${b.name} is already running.`, { hint: 'It does one run at a time. This step will try again.' })
+  if (!runId) throw new AppError('conflict', `${b.name} is already running.`, { hint: 'It does one job at a time. This step will try again.' })
   await (await agent(b.id)).start(runId)
   return { runId, finished: false }
 }

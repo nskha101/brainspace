@@ -500,8 +500,8 @@ function BotPage() {
             </Menu>
           )}
           {b.canRun && (
-            <Button variant="primary" disabled={active || (general && !b.enabled)} onClick={() => (b.mine || general ? setRunOpen(true) : start())} loading={busy && !runOpen}>
-              <Play className="size-4" /> {active ? 'Running' : general ? 'Ask it' : 'Run now'}
+            <Button variant="primary" disabled={b.busy || (general && !b.enabled)} onClick={() => (b.mine || general ? setRunOpen(true) : start())} loading={busy && !runOpen}>
+              <Play className="size-4" /> {b.busy ? (general ? 'Busy' : 'Running') : general ? 'Ask it' : 'Run now'}
             </Button>
           )}
         </div>

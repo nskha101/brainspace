@@ -256,7 +256,7 @@ export async function __runFlow(def, env, event, step) {
         throw new Error('bots.run needs a bot name, like bots.run("Brand kit keeper", { changed: pages }).')
       }
       const label = stepName(`bot: ${name}`)
-      // A bot does one run at a time, so a busy bot is worth waiting for.
+      // A bot does one job at a time, so a busy bot is worth waiting for.
       const started = await step.do(label, { retries: { limit: 8, delay: '1 minute', backoff: 'exponential' } }, async () => {
         await call('step', { name: label, kind: 'bot', status: 'running' })
         try {
