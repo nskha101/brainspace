@@ -1,4 +1,5 @@
 import { Link } from '@tanstack/react-router'
+import { Workflow } from 'lucide-react'
 import { Avatar, ViaMark } from './ui'
 import { ACTION_LABEL, spaceHref, timeAgo } from '../lib/utils'
 
@@ -69,14 +70,33 @@ function detailText(a: ActivityItem) {
 export function ActivityRow({ a, compact }: { a: ActivityItem; compact?: boolean }) {
   const msg = a.details && typeof a.details.message === 'string' ? a.details.message : null
   const extra = detailText(a)
+  // What a flow did on its own is the flow's doing. The person it runs as moves to the line below.
+  const flow = a.via === 'flow' && a.clientName ? a.clientName : null
+  const person = a.actorName ?? a.actorEmail
+  const size = compact ? 20 : 24
+  // "returning-signups ran", with the name as the link, instead of "ran the flow" and its own path again.
+  const ownRun = !!flow && a.action === 'flow_run'
+  const label = ownRun ? 'ran' : (ACTION_LABEL[a.action] ?? a.action.replace(/_/g, ' '))
   return (
     <li className="flex gap-2.5">
-      <Avatar name={a.actorName} image={a.actorImage} size={compact ? 20 : 24} />
+      {flow ? (
+        <span className="inline-grid shrink-0 place-items-center rounded-full bg-brand-wash text-brand-ink" style={{ width: size, height: size }} aria-hidden>
+          <Workflow style={{ width: size * 0.55, height: size * 0.55 }} />
+        </span>
+      ) : (
+        <Avatar name={a.actorName} image={a.actorImage} size={size} />
+      )}
       <div className="min-w-0 flex-1 text-[13.5px] leading-snug">
         <div>
-          <span className="font-medium">{a.actorName ?? a.actorEmail ?? 'Someone'}</span>{' '}
-          <span className="text-ink-2">{ACTION_LABEL[a.action] ?? a.action.replace(/_/g, ' ')}</span>{' '}
-          {a.fullPath && a.action !== 'purge' ? (
+          {ownRun && a.fullPath ? (
+            <Link to={spaceHref(a.fullPath) as never} className="font-medium hover:underline">
+              {flow}
+            </Link>
+          ) : (
+            <span className="font-medium">{flow ?? person ?? 'Someone'}</span>
+          )}{' '}
+          <span className="text-ink-2">{label}</span>{' '}
+          {ownRun ? null : a.fullPath && a.action !== 'purge' ? (
             <Link to={spaceHref(a.fullPath) as never} className="font-mono text-[12.5px] text-ink hover:underline">
               {a.fullPath}
             </Link>
@@ -88,7 +108,16 @@ export function ActivityRow({ a, compact }: { a: ActivityItem; compact?: boolean
         {msg && !compact && <div className="mt-0.5 text-ink-2">“{msg}”</div>}
         <div className="mt-1 flex items-center gap-2 text-[12px] text-ink-3">
           {timeAgo(a.createdAt)}
-          <ViaMark via={a.via} client={a.clientName} />
+          {flow ? (
+            person && (
+              <span className="inline-flex min-w-0 items-center gap-1">
+                <Avatar name={a.actorName} image={a.actorImage} size={14} />
+                <span className="truncate">{person}</span>
+              </span>
+            )
+          ) : (
+            <ViaMark via={a.via} client={a.clientName} />
+          )}
         </div>
       </div>
     </li>
