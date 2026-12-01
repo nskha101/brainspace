@@ -37,7 +37,7 @@ const MAX_EVENT_TEXT = 6000
 export const MAX_INPUT_BYTES = 100_000
 const MAX_WEBHOOK_RUNS_PER_HOUR = 120
 /** The most requests a bot answers at the same time. More than this wait their turn. */
-export const MAX_REQUESTS_AT_ONCE = 3
+export const MAX_REQUESTS_AT_ONCE = 10
 const WEBHOOK_PREFIX = 'bbh_'
 
 // ------------------------------------------------------------------ the workspace bot
