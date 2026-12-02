@@ -641,20 +641,27 @@ function BotPage() {
               </TableHeader>
               <TableBody>
                 {b.runs.map((r) => (
-                  <TableRow key={r.id} className="cursor-pointer" onClick={() => navigate({ to: '/app/bots/runs/$runId', params: { runId: r.id } })}>
+                  <TableRow key={r.id} className={cn(r.canOpen && 'cursor-pointer')} onClick={r.canOpen ? () => navigate({ to: '/app/bots/runs/$runId', params: { runId: r.id } }) : undefined}>
                     <TableCell>
                       <RunStatus status={r.status} />
                     </TableCell>
                     <TableCell className="max-w-md">
-                      <span className="line-clamp-2 text-[13px] text-ink-2">{r.error ?? r.summary ?? (r.status === 'running' ? 'Working…' : '')}</span>
+                      {r.canOpen ? (
+                        <span className="line-clamp-2 text-[13px] text-ink-2">
+                          {r.private && <Lock className="mr-1.5 inline size-3 -translate-y-px text-ink-3" aria-label="Only you can open this" />}
+                          {r.error ?? r.summary ?? (r.status === 'running' ? 'Working…' : '')}
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1.5 text-[13px] text-ink-3">
+                          <Lock className="size-3" /> Asked in a private Slack channel. Only {r.startedBy ?? 'the person who asked'} can open it.
+                        </span>
+                      )}
                     </TableCell>
                     <TableCell className="text-[12.5px] whitespace-nowrap text-ink-3">
                       {timeAgo(r.createdAt)} · {botRunStart(r)}
                     </TableCell>
                     <TableCell className="text-[12.5px] whitespace-nowrap text-ink-3">{r.startedAt ? duration(r.startedAt, r.finishedAt) : ''}</TableCell>
-                    <TableCell>
-                      <ChevronRight className="size-3.5 text-ink-3" />
-                    </TableCell>
+                    <TableCell>{r.canOpen && <ChevronRight className="size-3.5 text-ink-3" />}</TableCell>
                   </TableRow>
                 ))}
               </TableBody>

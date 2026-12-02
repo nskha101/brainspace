@@ -1063,7 +1063,7 @@ Who: everyone, read-only.
 
 ### `bot_run_get`
 
-One run step by step: what the bot said, each tool it called with the result, its subagents, and how it ended.
+One run step by step: what the bot said, each tool it called with the result, its subagents, and how it ended. A run marked private (asked in a private Slack channel) opens only for the person who asked.
 
 Who: everyone, read-only.
 

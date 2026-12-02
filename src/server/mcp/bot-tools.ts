@@ -122,7 +122,7 @@ export const BOT_TOOLS: ToolDef[] = [
   {
     name: 'bot_run_get',
     title: 'Get a bot run',
-    description: 'One run step by step: what the bot said, each tool it called with the result, its subagents, and how it ended.',
+    description: 'One run step by step: what the bot said, each tool it called with the result, its subagents, and how it ended. A run marked private (asked in a private Slack channel) opens only for the person who asked.',
     schema: z.object({ runId: z.string() }),
     readOnly: true,
     run: async (actor, a) => bots.getRun(actor, a.runId),

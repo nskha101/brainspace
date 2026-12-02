@@ -1,7 +1,7 @@
 import { Link, createFileRoute, useRouter } from '@tanstack/react-router'
 import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
-import { AlertTriangle, ChevronDown, ChevronRight, GitFork, MessageSquare, Square, Timer, Wrench } from 'lucide-react'
+import { AlertTriangle, ChevronDown, ChevronRight, GitFork, Lock, MessageSquare, Square, Timer, Wrench } from 'lucide-react'
 import { botRunCancelFn, botRunGetFn } from '../lib/api'
 import { Button } from '../components/ui'
 import { RunStatus, duration } from '../components/FlowForms'
@@ -179,6 +179,11 @@ function RunPage() {
         {r.tokens > 0 && <span>{r.tokens.toLocaleString()} tokens</span>}
       </p>
 
+      {r.private && (
+        <p className="mt-4 flex items-center gap-2 text-[13px] text-ink-3">
+          <Lock className="size-3.5 shrink-0" /> Only you can open this run. It was handed messages from a Slack channel not everyone is in.
+        </p>
+      )}
       {r.prompt && (
         <div className="mt-5 rounded-lg border border-line bg-paper/60 p-4 text-[13.5px]">
           <div className="text-[12px] font-medium text-ink-3">{r.trigger === 'slack' ? `What ${r.startedBy ?? 'someone'} asked in Slack` : 'Request for this run'}</div>

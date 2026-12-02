@@ -1,0 +1,1 @@
+ALTER TABLE `bot_run` ADD `private` integer DEFAULT false NOT NULL;

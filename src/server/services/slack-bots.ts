@@ -556,12 +556,13 @@ async function askBot(b: BotRow, e: Obj, teamId: string, who: Asker | undefined,
   ])
   const ch = info?.channel as Obj | undefined
   const where = dm ? 'a direct message' : ch?.name ? `#${ch.name}${ch.is_private ? ' (private)' : ''}` : 'a channel'
-  // A team bot's runs are open to the whole Brainspace workspace, so in a private channel (or one
-  // we can't check) it isn't handed what was said before the request. Asking in a thread is asking
-  // about that thread, so the thread is always handed over, other people's messages included.
+  // A team bot's runs are open to everyone the bot is shared with, and a private channel (or one
+  // we can't check) is not. A run that is handed what was said there is private to the person
+  // who asked, who was in the channel to read it. That goes for a thread there too: it holds the
+  // bot's earlier answers, which were written from what the channel said.
   const closed = !dm && b.visibility === 'team' && (!ch || !!ch.is_private || !!ch.is_mpim)
   // In a thread, the thread is the context. Otherwise it is what was said just before.
-  const raw = (await ask(inThread ? recentThread(app.token, String(e.channel), String(e.thread_ts)) : closed ? Promise.resolve([]) : recentChannel(app.token, String(e.channel), String(e.ts)))) ?? []
+  const raw = (await ask(inThread ? recentThread(app.token, String(e.channel), String(e.thread_ts)) : recentChannel(app.token, String(e.channel), String(e.ts)))) ?? []
   // The app's DM with someone also holds what other bots and flows sent them, some of it private.
   // A team bot gets the person's own messages and its own answers, and nothing else from there.
   const theirOwn = (m: Obj) => (m.bot_id || m.subtype === 'bot_message' ? m.username === b.name : m.user === e.user)
@@ -604,6 +605,7 @@ async function askBot(b: BotRow, e: Obj, teamId: string, who: Asker | undefined,
     userId: who.userId,
     request,
     input: JSON.stringify(input, null, 2),
+    private: closed && conversation.length > 0,
   })
 }
 
@@ -621,6 +623,8 @@ export type SlackAsk = {
   userId: string
   request: string
   input: string
+  /** The run is for the person who asked alone: it was handed a closed channel's messages. */
+  private?: boolean
 }
 
 /** Slack's limit for markdown_text is 12,000 characters. */

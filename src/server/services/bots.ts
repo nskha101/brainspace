@@ -383,18 +383,30 @@ export async function listBots(actor: Actor) {
   return Promise.all(rows.map(async (b) => ({ ...botInfo(actor, b, people), flows: f ? (await f.flowsRunningBot(actor, b, flows)).map((x) => x.name) : [] })))
 }
 
-function runInfo(r: BotRunRow, people: Map<string, string>) {
+/**
+ * Whether the actor may read what a run was asked, read and said. A private run is for
+ * the person who started it, in the app or their own agent. A bot acting as them doesn't
+ * get it either, since what a bot reads lands in its own run, which others can open.
+ */
+const canOpenRun = (actor: Actor, r: Pick<BotRunRow, 'private' | 'startedBy'>) => !r.private || (r.startedBy === actor.userId && actor.via !== 'bot')
+
+function runInfo(actor: Actor, r: BotRunRow, people: Map<string, string>) {
+  const open = canOpenRun(actor, r)
   return {
     id: r.id,
     status: r.status,
     trigger: r.trigger,
     startedBy: r.startedBy ? (people.get(r.startedBy) ?? 'Someone') : null,
-    prompt: r.prompt,
-    input: r.input,
+    /** Only the person who started it can open it. */
+    private: r.private,
+    /** Whether whoever is looking is that person. When false, the fields that hold what was said are null. */
+    canOpen: open,
+    prompt: open ? r.prompt : null,
+    input: open ? r.input : null,
     flowRunId: r.flowRunId,
     model: r.model,
-    summary: r.summary,
-    error: r.error,
+    summary: open ? r.summary : null,
+    error: open ? r.error : null,
     steps: r.steps,
     tokens: r.tokens,
     createdAt: r.createdAt.getTime(),
@@ -471,7 +483,7 @@ export async function getBot(actor: Actor, ref: string) {
     /** It has no room for a run started from its page right now. */
     busy: !hasRoom(b, 'manual', runs.filter((r) => r.status === 'queued' || r.status === 'running')),
     canManage: (b.ownerId === actor.userId || general || actor.role === 'admin') && actor.role !== 'viewer',
-    runs: runs.map((r) => runInfo(r, people)),
+    runs: runs.map((r) => runInfo(actor, r, people)),
   }
 }
 
@@ -486,7 +498,7 @@ export async function listRuns(actor: Actor, opts: { bot?: string; status?: BotR
     .limit(Math.min(opts.limit ?? 30, 200))
   const people = await names(rows.map((r) => r.startedBy ?? ''))
   const byId = new Map(bots.map((b) => [b.id, b.name]))
-  return rows.map((r) => ({ bot: byId.get(r.botId) ?? '', botId: r.botId, ...runInfo(r, people) }))
+  return rows.map((r) => ({ bot: byId.get(r.botId) ?? '', botId: r.botId, ...runInfo(actor, r, people) }))
 }
 
 async function requireRun(actor: Actor, runId: string) {
@@ -498,6 +510,15 @@ async function requireRun(actor: Actor, runId: string) {
 
 export async function getRun(actor: Actor, runId: string) {
   const { run: r, bot: b } = await requireRun(actor, runId)
+  if (!canOpenRun(actor, r)) {
+    const who = r.startedBy === actor.userId ? 'you' : ((await names([r.startedBy ?? ''])).get(r.startedBy ?? '') ?? 'the person who asked')
+    throw forbidden(
+      `Only ${who} can open this run.`,
+      r.startedBy === actor.userId
+        ? 'It was handed messages from a Slack channel not everyone is in, so a bot can\'t read it for you. Open it in the app or from your own agent.'
+        : 'It was handed messages from a Slack channel not everyone is in. The answer is in that Slack thread.',
+    )
+  }
   const [events, people] = await Promise.all([
     getDb().select().from(botRunEvent).where(eq(botRunEvent.runId, r.id)).orderBy(botRunEvent.id).limit(1000),
     names([r.startedBy ?? '', b.ownerId]),
@@ -506,7 +527,7 @@ export async function getRun(actor: Actor, runId: string) {
     bot: b.name,
     botId: b.id,
     runsAs: people.get(isWorkspaceBot(b) ? (r.startedBy ?? '') : b.ownerId) ?? 'Someone',
-    ...runInfo(r, people),
+    ...runInfo(actor, r, people),
     canCancel: actor.role !== 'viewer' && (b.ownerId === actor.userId || actor.role === 'admin' || r.startedBy === actor.userId),
     events: events.map((e) => ({ id: e.id, at: e.at.getTime(), kind: e.kind, agent: e.agent, name: e.name, input: e.input, output: e.output, ok: e.ok })),
   }
@@ -688,7 +709,7 @@ function hasRoom(b: BotRow, trigger: BotRunRow['trigger'], active: { trigger: Bo
  */
 export async function beginRun(
   b: BotRow,
-  opts: { trigger: BotRunRow['trigger']; startedBy?: string | null; prompt?: string | null; input?: string | null; flowRunId?: string | null; id?: string },
+  opts: { trigger: BotRunRow['trigger']; startedBy?: string | null; prompt?: string | null; input?: string | null; flowRunId?: string | null; id?: string; private?: boolean },
 ) {
   await failStale(b.id)
   const db = getDb()
@@ -705,6 +726,7 @@ export async function beginRun(
     prompt: opts.prompt ?? null,
     input: opts.input ?? null,
     flowRunId: opts.flowRunId ?? null,
+    private: !!opts.private,
   })
   await db.update(bot).set({ lastRunId: id, lastRunAt: new Date(), lastStatus: 'queued' }).where(eq(bot.id, b.id))
   notify(b, 'bot_run')

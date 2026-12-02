@@ -727,6 +727,12 @@ export const botRun = sqliteTable(
     input: text('input'),
     /** The flow run that started this one with bots.run(), and is waiting on it. */
     flowRunId: text('flow_run_id'),
+    /**
+     * Only whoever started it can open it. Set when the run was handed what was said in a
+     * Slack channel that not everyone who can see the bot is in. Everyone else sees that it
+     * ran, and nothing it was asked, read or said.
+     */
+    private: integer('private', { mode: 'boolean' }).notNull().default(false),
     model: text('model'),
     /** What the bot said it did, in its own words. */
     summary: text('summary'),
