@@ -16,6 +16,7 @@ import { listConnections } from './connections'
 import { checkCron, describeCron, flowAudience, nextRun } from './flows'
 import { actorFor } from './workspaces'
 import { cleanIcon } from '../../lib/icons'
+import { slugify } from '../templates-text'
 import { disableSlack, enableSlack, joinSlack, renameSlackGroup, slackStatus, type SlackAsk } from './slack-bots'
 
 /**
@@ -166,7 +167,35 @@ export async function botActor(b: BotRow, askerId?: string | null): Promise<Acto
 }
 
 export function scopeOf(b: BotRow): BotScope {
-  return { team: b.visibility === 'team', paths: b.paths, tools: b.tools, connections: b.connections ?? [], builder: isWorkspaceBot(b), botId: b.id }
+  // A bot with a shell can always change its own working folder, whatever else it was limited to.
+  const paths = b.shell && b.workDir ? { read: b.paths.read, write: [...new Set([...b.paths.write, b.workDir])] } : b.paths
+  return { team: b.visibility === 'team', paths, tools: b.tools, connections: b.connections ?? [], builder: isWorkspaceBot(b), botId: b.id, shell: b.shell }
+}
+
+/**
+ * A bot's working folder: the place in the brain where it keeps what it wants on a
+ * later run, since its sandbox is thrown away each time. /team/bots/<name> for a team
+ * bot, /me/bots/<name> for a private one, picked and made the first time a run with a
+ * shell starts, and kept when the bot is renamed.
+ */
+export async function ensureWorkDir(actor: Actor, b: BotRow): Promise<BotRow> {
+  if (!b.shell) return b
+  const files = await import('./files')
+  let dir = b.workDir
+  if (!dir) {
+    const base = `/${b.visibility === 'team' ? 'team' : 'me'}/bots/${slugify(b.name) || b.id}`
+    // Another bot of this person's, or of the team's, may have the same name in another case or with other punctuation.
+    const taken = new Set(
+      (await getDb().select({ workDir: bot.workDir, ownerId: bot.ownerId, visibility: bot.visibility }).from(bot).where(and(eq(bot.workspaceId, b.workspaceId), sql`${bot.workDir} is not null`)))
+        .filter((o) => o.visibility === 'team' || o.ownerId === b.ownerId)
+        .map((o) => o.workDir),
+    )
+    dir = base
+    for (let n = 2; taken.has(dir); n++) dir = `${base}-${n}`
+    await getDb().update(bot).set({ workDir: dir }).where(eq(bot.id, b.id))
+  }
+  await files.mkdir(actor, dir, { notes: `The working folder of the bot "${b.name}". It keeps scripts, data and notes here between runs, because its sandbox starts empty every time. Change things here only if you mean to change what the bot works from.` })
+  return { ...b, workDir: dir }
 }
 
 /**
@@ -219,6 +248,8 @@ export type BotInput = {
   tools?: string[] | null
   connections?: string[] | null
   paths?: { read?: string[]; write?: string[] } | null
+  /** true gives its runs a Linux sandbox to run commands in, false takes it away. */
+  shell?: boolean
   enabled?: boolean
   /** true makes a new webhook URL (replacing any old one), false removes it. */
   webhook?: boolean
@@ -368,6 +399,8 @@ function botInfo(actor: Actor, b: BotRow, people: Map<string, string>) {
     enabled: b.enabled,
     pausedReason: b.pausedReason,
     webhook: !!b.webhookTokenHash,
+    /** Its runs have a Linux sandbox to run commands in. */
+    shell: b.shell,
     slack: b.slackEnabled ? { handle: b.slackHandle } : null,
     nextRunAt: b.enabled && b.nextRunAt ? b.nextRunAt.getTime() : null,
     lastRun: b.lastRunId ? { id: b.lastRunId, status: b.lastStatus, at: b.lastRunAt?.getTime() ?? null } : null,
@@ -469,6 +502,8 @@ export async function getBot(actor: Actor, ref: string) {
     /** What those connections come to for its owner, and whose login each one uses. */
     reach,
     paths: b.paths,
+    /** Where it keeps files between runs, once a run with the shell has made it. It can always change this folder. */
+    workDir: b.shell ? b.workDir : null,
     effectiveModel: b.model ?? ai.model,
     aiConfigured: !!ai.key,
     memory,
@@ -558,6 +593,7 @@ export async function createBot(actor: Actor, input: BotInput) {
     tools: cleanTools(input.tools),
     connections: await cleanConnections(actor, input.connections),
     paths: cleanPaths(actor, visibility, input.paths),
+    shell: input.shell === true,
     enabled: input.enabled !== false,
   } satisfies typeof bot.$inferInsert
 
@@ -616,7 +652,12 @@ export async function updateBot(actor: Actor, ref: string, input: BotInput) {
     set.cron = schedule(input.cron !== undefined ? input.cron : b.cron, timezone)
     set.timezone = timezone
   }
-  if (visibility !== b.visibility) set.visibility = visibility
+  if (input.shell !== undefined) set.shell = input.shell
+  if (visibility !== b.visibility) {
+    set.visibility = visibility
+    // Its working folder is in the space it works in, so it gets a new one there on its next run.
+    set.workDir = null
+  }
   // A private bot has no list. Sharing one with the team starts from everyone unless people are named.
   if (input.people !== undefined || visibility !== b.visibility) set.accessUsers = await cleanPeople(actor, b.ownerId, visibility, input.people)
   if (input.paths !== undefined) set.paths = cleanPaths(actor, visibility, input.paths)

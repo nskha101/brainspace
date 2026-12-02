@@ -25,6 +25,7 @@ export type BotData = {
   tools: string[] | null
   allTools: string[]
   connections: string[]
+  shell?: boolean
 }
 
 type Sharing = Pick<BotData, 'visibility' | 'sharedWith'>
@@ -142,6 +143,7 @@ export function BotDialog({ open, onClose, bot, defaultModel }: { open: boolean;
   const [write, setWrite] = useState('')
   const [tools, setTools] = useState<string[] | null>(null)
   const [connections, setConnections] = useState<string[]>([])
+  const [shell, setShell] = useState(false)
   const [usable, setUsable] = useState<{ slug: string; name: string }[] | null>(null)
   const [advanced, setAdvanced] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -165,6 +167,7 @@ export function BotDialog({ open, onClose, bot, defaultModel }: { open: boolean;
     setWrite(bot?.paths.write.join('\n') ?? '')
     setTools(bot?.tools ?? null)
     setConnections(bot?.connections ?? [])
+    setShell(bot?.shell ?? false)
     setAdvanced(false)
   }, [open, bot])
 
@@ -189,7 +192,7 @@ export function BotDialog({ open, onClose, bot, defaultModel }: { open: boolean;
     try {
       if (bot && general) {
         // The workspace's own bot is always shared, unscheduled and in /team, so only these change.
-        await botUpdateFn({ data: { id: bot.id, input: { name, icon, description: description || null, instructions, model: model.trim() || null, tools, connections } } })
+        await botUpdateFn({ data: { id: bot.id, input: { name, icon, description: description || null, instructions, model: model.trim() || null, tools, connections, shell } } })
         toast.success('Saved')
         await router.invalidate()
         onClose()
@@ -208,6 +211,7 @@ export function BotDialog({ open, onClose, bot, defaultModel }: { open: boolean;
         model: model.trim() || null,
         tools,
         connections,
+        shell,
         paths,
       }
       if (bot) {
@@ -363,6 +367,12 @@ export function BotDialog({ open, onClose, bot, defaultModel }: { open: boolean;
                 <Textarea rows={3} value={write} onChange={(e) => setWrite(e.target.value)} placeholder="/team/research/digests" className="font-mono text-[12.5px]" />
               </Field>
             </div>}
+            <Field label="Shell" hint="The sandbox starts empty on every run, has the open internet and holds no logins. The bot copies files in and out of the folders it may touch, and keeps what it needs between runs in a working folder of its own.">
+              <label className="flex items-start gap-2 text-[13.5px]">
+                <input type="checkbox" className="mt-0.5 size-3.5 accent-[var(--color-brand)]" checked={shell} onChange={(e) => setShell(e.target.checked)} />
+                <span>Give each run a Linux sandbox to run commands and code in</span>
+              </label>
+            </Field>
             {allTools.length > 0 && (
               <Field label="Tools" hint={tools ? `${tools.length} of ${allTools.length} allowed.` : 'All of them. Untick any it should not have.'}>
                 <div className="flex flex-wrap gap-1.5">

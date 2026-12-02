@@ -980,7 +980,7 @@ No arguments.
 
 ### `bot_get`
 
-One bot: its instructions, schedule, model, tools, connections, paths and recent runs. Your own bots also show their memory, the notes a bot keeps between runs.
+One bot: its instructions, schedule, model, tools, connections, paths, whether it has a shell, and recent runs. Your own bots also show their memory, the notes a bot keeps between runs.
 
 Who: everyone, read-only.
 
@@ -990,7 +990,7 @@ Who: everyone, read-only.
 
 ### `bot_create`
 
-Set up a bot that does a job on a schedule, as you, without anyone opening a chat. Write instructions the way you would brief a colleague: what to check, where to write the result, what to skip. You choose the schedule from what the user asked for ("every Monday morning" is cron "0 9 * * 1" in their timezone; "keep an eye on" is usually hourly or daily, not every 15 minutes). A bot reads and changes docs and databases, calls connections, runs flows and can hand work to subagents; every change is versioned and shows in the activity log under the bot's name. Besides a schedule, a bot can be woken by a webhook (webhook: true), asked things in Slack by its @handle (slack: true), or run as a step of a flow (bots.run in flow code). Private by default; visibility "team" shares it and limits it to /team, and people shares it with only the people named. Tell the user the schedule and what it may touch, then run it once with bot_run to check it.
+Set up a bot that does a job on a schedule, as you, without anyone opening a chat. Write instructions the way you would brief a colleague: what to check, where to write the result, what to skip. You choose the schedule from what the user asked for ("every Monday morning" is cron "0 9 * * 1" in their timezone; "keep an eye on" is usually hourly or daily, not every 15 minutes). A bot reads and changes docs and databases, calls connections, runs flows and can hand work to subagents, and with shell: true it can run commands in a Linux sandbox; every change is versioned and shows in the activity log under the bot's name. Besides a schedule, a bot can be woken by a webhook (webhook: true), asked things in Slack by its @handle (slack: true), or run as a step of a flow (bots.run in flow code). Private by default; visibility "team" shares it and limits it to /team, and people shares it with only the people named. Tell the user the schedule and what it may touch, then run it once with bot_run to check it.
 
 Who: members and admins.
 
@@ -1007,6 +1007,7 @@ Who: members and admins.
 | `timezone` | string |  | IANA name for the schedule, e.g. America/New_York. Use the user's own. Default UTC. |
 | `tools` | any |  | Limit the bot to these tools, e.g. ["read","search","db_query","append"]. Null (default) gives it every bot tool; bot_get lists them under allTools. |
 | `connections` | any |  | The connections (slugs) the bot may call, from connections_list. It has none unless you list them here, so name each one its job needs. Passing this replaces the whole list. |
+| `shell` | boolean |  | true gives each run a Linux sandbox with a shell tool: bash, Python, Node.js, git, curl and the open internet, for jobs that need to run code, crunch a file or use a command-line tool. Off by default, so turn it on only when the job needs it. The sandbox starts empty on every run and holds no credentials. The bot copies files in and out of the brain with shell_put and shell_save, inside the paths it may touch, and gets a working folder (workDir on bot_get, /me/bots/<name> or /team/bots/<name>) for what it keeps between runs. false takes the shell away. |
 | `webhook` | boolean |  | true gives the bot a webhook URL (replacing any old one), returned once as webhookUrl: a POST to it wakes the bot, and the body reaches the run as data. false removes it. Use it when something outside should trigger the bot, like a monitor, a form or another system. A bot can have a schedule and a webhook. |
 | `slack` | boolean |  | true lets people in the workspace ask the bot things in Slack: it gets an @handle there (a Slack user group), and a message that mentions it starts a run whose answer is posted in the thread. People can also message the Brainspace app directly and start with the bot's name. A team bot answers any member of this Brainspace workspace; a private bot answers only you. Needs the workspace's Slack connection. false takes it out of Slack. |
 | `slackHandle` | any |  | Its Slack handle without the @, like "research-bot". Defaults to one made from the bot's name. Has to be free in that Slack workspace. |
@@ -1014,7 +1015,7 @@ Who: members and admins.
 
 ### `bot_update`
 
-Change a bot you own: its instructions, schedule, model, tools, connections, paths, name, icon, visibility, who it is shared with or whether it answers in Slack. Pass only what changes. enabled false pauses it and true resumes it (an admin can pause any team bot). Sharing a private bot with the team takes it out of your /me space. Any member can change the workspace's own bot (kind "workspace"): its name, icon, description, instructions, model, tools, connections and whether it answers in Slack. Its visibility, schedule, webhook and paths are fixed.
+Change a bot you own: its instructions, schedule, model, tools, connections, paths, shell, name, icon, visibility, who it is shared with or whether it answers in Slack. Pass only what changes. enabled false pauses it and true resumes it (an admin can pause any team bot). Sharing a private bot with the team takes it out of your /me space. Any member can change the workspace's own bot (kind "workspace"): its name, icon, description, instructions, model, tools, connections, shell and whether it answers in Slack. Its visibility, schedule, webhook and paths are fixed.
 
 Who: members and admins.
 
@@ -1033,6 +1034,7 @@ Who: members and admins.
 | `timezone` | string |  | IANA name for the schedule, e.g. America/New_York. Use the user's own. Default UTC. |
 | `tools` | any |  | Limit the bot to these tools, e.g. ["read","search","db_query","append"]. Null (default) gives it every bot tool; bot_get lists them under allTools. |
 | `connections` | any |  | The connections (slugs) the bot may call, from connections_list. It has none unless you list them here, so name each one its job needs. Passing this replaces the whole list. |
+| `shell` | boolean |  | true gives each run a Linux sandbox with a shell tool: bash, Python, Node.js, git, curl and the open internet, for jobs that need to run code, crunch a file or use a command-line tool. Off by default, so turn it on only when the job needs it. The sandbox starts empty on every run and holds no credentials. The bot copies files in and out of the brain with shell_put and shell_save, inside the paths it may touch, and gets a working folder (workDir on bot_get, /me/bots/<name> or /team/bots/<name>) for what it keeps between runs. false takes the shell away. |
 | `webhook` | boolean |  | true gives the bot a webhook URL (replacing any old one), returned once as webhookUrl: a POST to it wakes the bot, and the body reaches the run as data. false removes it. Use it when something outside should trigger the bot, like a monitor, a form or another system. A bot can have a schedule and a webhook. |
 | `slack` | boolean |  | true lets people in the workspace ask the bot things in Slack: it gets an @handle there (a Slack user group), and a message that mentions it starts a run whose answer is posted in the thread. People can also message the Brainspace app directly and start with the bot's name. A team bot answers any member of this Brainspace workspace; a private bot answers only you. Needs the workspace's Slack connection. false takes it out of Slack. |
 | `slackHandle` | any |  | Its Slack handle without the @, like "research-bot". Defaults to one made from the bot's name. Has to be free in that Slack workspace. |

@@ -24,6 +24,10 @@ const settings = {
     .optional()
     .describe('Limit the bot to these tools, e.g. ["read","search","db_query","append"]. Null (default) gives it every bot tool; bot_get lists them under allTools.'),
   connections: z.array(z.string()).nullable().optional().describe('The connections (slugs) the bot may call, from connections_list. It has none unless you list them here, so name each one its job needs. Passing this replaces the whole list.'),
+  shell: z
+    .boolean()
+    .optional()
+    .describe('true gives each run a Linux sandbox with a shell tool: bash, Python, Node.js, git, curl and the open internet, for jobs that need to run code, crunch a file or use a command-line tool. Off by default, so turn it on only when the job needs it. The sandbox starts empty on every run and holds no credentials. The bot copies files in and out of the brain with shell_put and shell_save, inside the paths it may touch, and gets a working folder (workDir on bot_get, /me/bots/<name> or /team/bots/<name>) for what it keeps between runs. false takes the shell away.'),
   webhook: z
     .boolean()
     .optional()
@@ -61,7 +65,7 @@ export const BOT_TOOLS: ToolDef[] = [
   {
     name: 'bot_get',
     title: 'Get a bot',
-    description: 'One bot: its instructions, schedule, model, tools, connections, paths and recent runs. Your own bots also show their memory, the notes a bot keeps between runs.',
+    description: 'One bot: its instructions, schedule, model, tools, connections, paths, whether it has a shell, and recent runs. Your own bots also show their memory, the notes a bot keeps between runs.',
     schema: z.object({ bot: botRef }),
     readOnly: true,
     run: async (actor, a) => bots.getBot(actor, a.bot),
@@ -70,7 +74,7 @@ export const BOT_TOOLS: ToolDef[] = [
     name: 'bot_create',
     title: 'Create a bot',
     description:
-      'Set up a bot that does a job on a schedule, as you, without anyone opening a chat. Write instructions the way you would brief a colleague: what to check, where to write the result, what to skip. You choose the schedule from what the user asked for ("every Monday morning" is cron "0 9 * * 1" in their timezone; "keep an eye on" is usually hourly or daily, not every 15 minutes). A bot reads and changes docs and databases, calls connections, runs flows and can hand work to subagents; every change is versioned and shows in the activity log under the bot\'s name. Besides a schedule, a bot can be woken by a webhook (webhook: true), asked things in Slack by its @handle (slack: true), or run as a step of a flow (bots.run in flow code). Private by default; visibility "team" shares it and limits it to /team, and people shares it with only the people named. Tell the user the schedule and what it may touch, then run it once with bot_run to check it.',
+      'Set up a bot that does a job on a schedule, as you, without anyone opening a chat. Write instructions the way you would brief a colleague: what to check, where to write the result, what to skip. You choose the schedule from what the user asked for ("every Monday morning" is cron "0 9 * * 1" in their timezone; "keep an eye on" is usually hourly or daily, not every 15 minutes). A bot reads and changes docs and databases, calls connections, runs flows and can hand work to subagents, and with shell: true it can run commands in a Linux sandbox; every change is versioned and shows in the activity log under the bot\'s name. Besides a schedule, a bot can be woken by a webhook (webhook: true), asked things in Slack by its @handle (slack: true), or run as a step of a flow (bots.run in flow code). Private by default; visibility "team" shares it and limits it to /team, and people shares it with only the people named. Tell the user the schedule and what it may touch, then run it once with bot_run to check it.',
     schema: z.object({
       name: z.string().max(60).describe('A name people will recognize in a list, e.g. "Monday competitor digest".'),
       instructions: z.string().describe('What to do on every run. The bot sees nothing else from this conversation.'),
@@ -85,7 +89,7 @@ export const BOT_TOOLS: ToolDef[] = [
     name: 'bot_update',
     title: 'Change a bot',
     description:
-      'Change a bot you own: its instructions, schedule, model, tools, connections, paths, name, icon, visibility, who it is shared with or whether it answers in Slack. Pass only what changes. enabled false pauses it and true resumes it (an admin can pause any team bot). Sharing a private bot with the team takes it out of your /me space. Any member can change the workspace\'s own bot (kind "workspace"): its name, icon, description, instructions, model, tools, connections and whether it answers in Slack. Its visibility, schedule, webhook and paths are fixed.',
+      'Change a bot you own: its instructions, schedule, model, tools, connections, paths, shell, name, icon, visibility, who it is shared with or whether it answers in Slack. Pass only what changes. enabled false pauses it and true resumes it (an admin can pause any team bot). Sharing a private bot with the team takes it out of your /me space. Any member can change the workspace\'s own bot (kind "workspace"): its name, icon, description, instructions, model, tools, connections, shell and whether it answers in Slack. Its visibility, schedule, webhook and paths are fixed.',
     schema: z.object({
       bot: botRef,
       name: z.string().max(60).optional(),

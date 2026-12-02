@@ -687,6 +687,10 @@ export const bot = sqliteTable(
     /** Connection slugs the bot may call. It has none until some are added, so null is read as none. */
     connections: text('connections', { mode: 'json' }).$type<string[] | null>(),
     paths: text('paths', { mode: 'json' }).$type<BotPaths>().notNull(),
+    /** Whether its runs get a Linux sandbox to run commands in. Off unless its owner turns it on. */
+    shell: integer('shell', { mode: 'boolean' }).notNull().default(false),
+    /** Its working folder in the brain, like /team/bots/deal-hunter: what it keeps between runs. Set the first time a run needs it. */
+    workDir: text('work_dir'),
     enabled: integer('enabled', { mode: 'boolean' }).notNull().default(true),
     pausedReason: text('paused_reason'),
     /** Set when the bot can be woken by POST /api/bots/hook/<token>. Only the hash is kept. */

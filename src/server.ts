@@ -12,6 +12,8 @@ export { FlowWorkflow, FlowBrain, FlowOutbound } from './server/flows/runtime'
 export { DynamicWorkflowBinding } from '@cloudflare/dynamic-workflows'
 // Bots: each bot is an agent that schedules itself, and its subagents are child agents.
 export { BrainBot, BrainBotWorker } from './server/bots/agent'
+// The shell: a bot run's Linux sandbox, one container per run.
+export { BotSandbox } from './server/bots/sandbox'
 
 const entry = createServerEntry({
   async fetch(request) {

@@ -43,13 +43,27 @@
       { "name": "DATABASES", "class_name": "BrainDatabase" },
       // Bots: one agent (Cloudflare Agents SDK) per bot, named by the bot's id.
       // Its subagents (BrainBotWorker) are children of it and need no binding.
-      { "name": "BOTS", "class_name": "BrainBot" }
+      { "name": "BOTS", "class_name": "BrainBot" },
+      // The shell: one Linux container per bot run, named by the run's id (src/server/bots/sandbox.ts).
+      { "name": "SANDBOX", "class_name": "BotSandbox" }
     ]
   },
+  // Local dev doesn't build or start the sandbox image, so it runs without Docker and bots there have no shell.
+  // Set this to true (with Docker running) to work on the shell locally.
+  "dev": { "enable_containers": false },
+  // The image a run's sandbox starts from. Deploying builds it, which needs Docker running.
+  "containers": [
+    {
+      "class_name": "BotSandbox",
+      "scheduling_policy": "durable_object",
+      "images": { "shell": { "dockerfile": "./sandbox/Dockerfile" } }
+    }
+  ],
   "migrations": [
     { "tag": "v1", "new_sqlite_classes": ["WorkspaceLive"] },
     { "tag": "v2", "new_sqlite_classes": ["BrainDatabase"] },
-    { "tag": "v3", "new_sqlite_classes": ["BrainBot"] }
+    { "tag": "v3", "new_sqlite_classes": ["BrainBot"] },
+    { "tag": "v4", "new_sqlite_classes": ["BotSandbox"] }
   ],
   // Flows: agent-written code, loaded at runtime into sandboxed Dynamic Workers
   // and run durably by one Workflow class (see docs/design/flows.md).

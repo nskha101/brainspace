@@ -1,7 +1,7 @@
 import { Link, createFileRoute, useRouter } from '@tanstack/react-router'
 import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
-import { AlertTriangle, AtSign, BookOpen, Bot, CalendarClock, ChevronRight, Copy, Database, FileText, KeyRound, Lock, MoreHorizontal, Pause, Pencil, Play, Plug, ShieldCheck, Sparkles, Trash2, Users, Webhook, Workflow, Wrench } from 'lucide-react'
+import { AlertTriangle, AtSign, BookOpen, Bot, CalendarClock, ChevronRight, Copy, Database, FileText, KeyRound, Lock, MoreHorizontal, Pause, Pencil, Play, Plug, ShieldCheck, Sparkles, SquareTerminal, Trash2, Users, Webhook, Workflow, Wrench } from 'lucide-react'
 import { botDeleteFn, botFn, botRunFn, botUpdateFn } from '../lib/api'
 import { Badge, Button, CopyField, Field, Input, ItemIcon, Menu, MenuItem, Modal, Textarea } from '../components/ui'
 import { RunStatus, duration, when } from '../components/FlowForms'
@@ -152,6 +152,29 @@ function ToolsSection({ b }: { b: BotData }) {
             {b.canEdit && (general ? ' To keep that out of its runs, take these connections off it.' : ' To keep it private, make the bot private or take these connections off it.')}
           </p>
         </div>
+      )}
+
+      <h3 className="mt-5 text-[12px] font-medium tracking-wide text-ink-3 uppercase">Shell</h3>
+      {b.shell ? (
+        <div className="mt-2 flex items-start gap-2 text-[13px]">
+          <SquareTerminal className="mt-0.5 size-3.5 shrink-0 text-ink-2" />
+          <p className="text-ink-2">
+            Each run gets a Linux sandbox to run commands and code in, with the open internet and none of {whose} logins. It starts empty every time.{' '}
+            {b.workDir ? (
+              <>
+                What the bot keeps between runs is in{' '}
+                <Link to={spaceHref(b.workDir) as never} className="font-mono text-[12.5px] text-ink underline decoration-line-2 underline-offset-2 hover:decoration-ink">
+                  {b.workDir}
+                </Link>
+                .
+              </>
+            ) : (
+              'Its working folder is made on its next run.'
+            )}
+          </p>
+        </div>
+      ) : (
+        <p className="mt-2 text-[13px] text-ink-3">Off. It can't run commands or code.{b.canEdit && ' Turn it on under Edit, in model and access.'}</p>
       )}
 
       <h3 className="mt-5 text-[12px] font-medium tracking-wide text-ink-3 uppercase">Brainspace tools</h3>

@@ -64,6 +64,9 @@ const KINDS: Record<string, Kind> = {
   bot_run: ['Running a bot'],
   bot_run_get: ['Checking on a bot run'],
   remember: ['Saving a note for next time'],
+  shell: ['Running a command', (n) => `Running ${n} commands`],
+  shell_put: ['Copying files into its sandbox'],
+  shell_save: ['Saving files from its sandbox'],
 }
 
 /** A connection's slug, if it is one: short, and nothing but the characters slugs are made of. */

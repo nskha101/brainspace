@@ -73,6 +73,8 @@ export type TemplateBot = {
   paths: { read?: string[]; write?: string[] } | null
   webhook: boolean
   slack: boolean
+  /** Its runs get a Linux sandbox. */
+  shell: boolean
 }
 
 export type TemplateFlow = { name: string; description: string; manifest: string; code: string; codeFile: string }
@@ -118,6 +120,7 @@ function parseBot(file: string, md: string): TemplateBot {
     paths: paths ? { read: strList(paths.read) ?? undefined, write: strList(paths.write) ?? undefined } : null,
     webhook: data.webhook === true,
     slack: data.slack === true,
+    shell: data.shell === true,
   }
 }
 
@@ -494,6 +497,7 @@ export async function createTemplate(actor: Actor, input: CreateTemplateInput) {
           paths: b.paths ? { read: b.paths.read.map(gen.run), write: b.paths.write.map(gen.run) } : null,
           webhook: b.webhookTokenHash ? true : null,
           slack: b.slackEnabled ? true : null,
+          shell: b.shell ? true : null,
         },
         gen.run(b.instructions),
       )
@@ -614,6 +618,7 @@ export async function useTemplate(actor: Actor, ref: string, opts: { fields?: Re
         connections: conns,
         paths: b.paths,
         webhook: b.webhook,
+        shell: b.shell,
       }
       const made = await createBot(actor, input)
       madeBots.push({ id: made.id, name: made.name })

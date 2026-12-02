@@ -10,6 +10,7 @@ import type { ToolImage, ToolSpec } from '../services/ai'
 import { restrictedSlugs } from '../services/connections'
 import { findFlow } from '../services/flows'
 import { TOOLS, type ToolDef } from '../mcp/tools'
+import { SHELL_TOOLS, SHELL_TOOL_NAMES, callShellTool } from './shell'
 
 /**
  * What a bot can call. Bots use the same tools agents get over MCP, run as the
@@ -140,6 +141,10 @@ export type BotScope = {
   /** The workspace's own bot: it also makes flows and bots, and can change itself. */
   builder?: boolean
   botId?: string
+  /** It has a Linux sandbox to run commands in (src/server/bots/shell.ts). Off unless its owner turned it on. */
+  shell?: boolean
+  /** The run this is for. The sandbox belongs to the run. */
+  runId?: string
   /** Someone other than the bot's owner asked for this run. It still acts as the owner, so it stays out of restricted connections. */
   guest?: boolean
   /** Why this run can't read Slack as the bot's owner. Null when it can. Left out, a team bot can't. */
@@ -238,6 +243,8 @@ export function toolSpecs(scope: BotScope, opts: { subagent?: boolean } = {}): T
     out.push({ name, description: def.description, parameters: schema })
   }
   if (!opts.subagent) out.push(...OWN_TOOLS.filter((t) => names.has(t.name)))
+  // Subagents share the run's sandbox.
+  if (scope.shell) out.push(...SHELL_TOOLS)
   return out
 }
 
@@ -253,14 +260,8 @@ export const OPEN_BOT: SlackBlock = {
   hint: 'Its owner can share it with only certain people (bot_update with people), or make it private, to let it read their Slack.',
 }
 
-/** Run one of the shared tools for a bot. Throws AppError for anything outside its scope. */
-export async function callTool(actor: Actor, scope: BotScope, name: string, raw: unknown): Promise<{ text: string; images: ToolImage[] }> {
-  const guard = guardsFor(scope)[name]
-  const def = byName.get(name)
-  if (!guard || !def || !allowedNames(scope).includes(name)) {
-    throw new AppError('not_found', `There is no "${name}" tool.`, { hint: 'Use only the tools you were given.' })
-  }
-  const args = def.schema.parse(raw ?? {}) as Record<string, unknown>
+/** The bot's path check: a path as the brain writes it, or a refusal when the bot may not read or change it. */
+async function pathChecker(actor: Actor, scope: BotScope) {
   // Everyone can read a team bot's runs, so it stays out of folders that only some people can open.
   const view = scope.team ? await accessView(actor) : null
   const restricted = (shown: string) => !!view && effectiveAudience(view, shown.replace(/^\/team/, '') || '/') !== null
@@ -269,6 +270,23 @@ export async function callTool(actor: Actor, scope: BotScope, name: string, raw:
     if (restricted(shown)) throw forbidden(`${shown} is restricted to certain people, and a team bot's runs are open to everyone.`, 'Make the bot private to let it work there.')
     return shown
   }
+  return { view, restricted, check }
+}
+
+/** Run one of the shared tools for a bot. Throws AppError for anything outside its scope. */
+export async function callTool(actor: Actor, scope: BotScope, name: string, raw: unknown): Promise<{ text: string; images: ToolImage[] }> {
+  if (scope.shell && SHELL_TOOL_NAMES.includes(name)) {
+    const { check } = await pathChecker(actor, scope)
+    const args = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {}
+    return { text: text(await callShellTool(actor, scope.runId, name, args, check)), images: [] }
+  }
+  const guard = guardsFor(scope)[name]
+  const def = byName.get(name)
+  if (!guard || !def || !allowedNames(scope).includes(name)) {
+    throw new AppError('not_found', `There is no "${name}" tool.`, { hint: 'Use only the tools you were given.' })
+  }
+  const args = def.schema.parse(raw ?? {}) as Record<string, unknown>
+  const { view, restricted, check } = await pathChecker(actor, scope)
   for (const [keys, write] of [[guard.read ?? [], false], [guard.write ?? [], true]] as const) {
     for (const key of keys) {
       const v = args[key]

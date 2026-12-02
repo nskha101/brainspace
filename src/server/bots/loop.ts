@@ -47,7 +47,7 @@ export async function runLoop(opts: {
   const [run] = await getDb().select({ startedBy: botRun.startedBy, flowRunId: botRun.flowRunId }).from(botRun).where(eq(botRun.id, runId))
   // A team bot answers anyone it is shared with, but always acts as its owner.
   const guest = !isWorkspaceBot(bot) && !!run?.startedBy && run.startedBy !== bot.ownerId
-  const scope = { ...scopeOf(bot), guest, slackBlock: await slackBlockFor(opts.actor, bot, { guest, flowRunId: run?.flowRunId ?? null }) }
+  const scope = { ...scopeOf(bot), runId, guest, slackBlock: await slackBlockFor(opts.actor, bot, { guest, flowRunId: run?.flowRunId ?? null }) }
   const tools = toolSpecs(scope, { subagent: !!opts.subagent })
   const messages: ToolMessage[] = [
     { role: 'system', content: opts.system },

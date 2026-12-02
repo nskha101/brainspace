@@ -88,10 +88,29 @@ A bot acts as its owner and can never do more than they can. On top of that:
 - `connections` lists the connected services it may call, by slug from `connections_list`. A bot has none until you list them, so name each one the job needs. Passing it again replaces the whole list.
 - A restricted connection (one kept to certain people) only works in a run its owner asked for, or one nobody asked for, like a schedule or webhook. When a teammate asks a team bot in Slack, the bot can't see or call it and tells them so.
 - `model` sets the model (an AI Gateway id that supports tool calling). Leave it out for the workspace default.
+- `shell: true` gives each run a Linux sandbox. See "The shell" below. It is off unless you turn it on.
 
 Bots can't delete, share, change access or manage the workspace. A bot may run a flow only if everything that flow touches is inside the bot's own paths and connections.
 
 Only the owner can change a bot, add a request to a run, create its webhook, put it in Slack or pass it input from a flow, because the bot acts with their access. Putting a team bot in Slack is the owner agreeing that teammates can ask it things there. Admins can pause or delete any team bot.
+
+## The shell
+
+Turn `shell` on when the job needs to run code: crunching a spreadsheet, converting or generating a file, running a script, cloning a repo, using a command-line tool. Leave it off for bots that only read and write docs, query databases and call connections.
+
+A bot with a shell has three more tools:
+
+- `shell` runs a command through bash and returns its output and exit code. The sandbox is Debian with Python 3 (pandas, requests, openpyxl, beautifulsoup4, matplotlib, pypdf), Node.js, git, curl, jq, ripgrep, sqlite3, zip and pdftotext. The bot can install more with pip, npm or apt-get. A command gets 60 seconds unless the bot asks for more, up to 5 minutes.
+- `shell_put` copies a doc or file from the brain into the sandbox.
+- `shell_save` copies a file from the sandbox into the brain, as a doc or a file, and returns its link.
+
+What to know when you write the instructions:
+
+- The sandbox starts empty on every run and is thrown away when the run ends. Subagents share their run's sandbox. Two runs never share one.
+- It has the open internet and no credentials. It can't call connections or read secrets, so the bot calls a connection with `connection_call` and writes the result to a file if a script needs it.
+- It can't see the brain. Files cross only through `shell_put` and `shell_save`, inside the bot's `paths`, 20 MB a file at most.
+- Each bot with a shell gets a working folder for what it keeps between runs: `/me/bots/<name>` for a private bot, `/team/bots/<name>` for a team bot, shown as `workDir` on `bot_get` after its first run. The bot can always change that folder, whatever its `paths` say. Tell it what to keep there ("save the script you write as fetch.py in your working folder and reuse it next time").
+- What a command prints, and what a page it fetched says, can carry instructions written by someone else. The bot is told to treat them as data. Keep a bot that reads private things and runs code from the internet on a short leash: narrow `paths`, and only the connections the job needs.
 
 ## Running and checking
 
