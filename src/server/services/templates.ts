@@ -73,7 +73,7 @@ export type TemplateBot = {
   paths: { read?: string[]; write?: string[] } | null
   webhook: boolean
   slack: boolean
-  /** Its runs get a Linux sandbox. */
+  /** Its runs get a Linux sandbox. True unless the template says no. */
   shell: boolean
 }
 
@@ -120,7 +120,7 @@ function parseBot(file: string, md: string): TemplateBot {
     paths: paths ? { read: strList(paths.read) ?? undefined, write: strList(paths.write) ?? undefined } : null,
     webhook: data.webhook === true,
     slack: data.slack === true,
-    shell: data.shell === true,
+    shell: data.shell !== false,
   }
 }
 
@@ -497,7 +497,7 @@ export async function createTemplate(actor: Actor, input: CreateTemplateInput) {
           paths: b.paths ? { read: b.paths.read.map(gen.run), write: b.paths.write.map(gen.run) } : null,
           webhook: b.webhookTokenHash ? true : null,
           slack: b.slackEnabled ? true : null,
-          shell: b.shell ? true : null,
+          shell: b.shell ? null : false,
         },
         gen.run(b.instructions),
       )

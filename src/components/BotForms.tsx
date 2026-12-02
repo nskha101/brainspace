@@ -143,7 +143,7 @@ export function BotDialog({ open, onClose, bot, defaultModel }: { open: boolean;
   const [write, setWrite] = useState('')
   const [tools, setTools] = useState<string[] | null>(null)
   const [connections, setConnections] = useState<string[]>([])
-  const [shell, setShell] = useState(false)
+  const [shell, setShell] = useState(true)
   const [usable, setUsable] = useState<{ slug: string; name: string }[] | null>(null)
   const [advanced, setAdvanced] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -167,7 +167,7 @@ export function BotDialog({ open, onClose, bot, defaultModel }: { open: boolean;
     setWrite(bot?.paths.write.join('\n') ?? '')
     setTools(bot?.tools ?? null)
     setConnections(bot?.connections ?? [])
-    setShell(bot?.shell ?? false)
+    setShell(bot?.shell ?? true)
     setAdvanced(false)
   }, [open, bot])
 

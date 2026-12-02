@@ -141,7 +141,7 @@ export type BotScope = {
   /** The workspace's own bot: it also makes flows and bots, and can change itself. */
   builder?: boolean
   botId?: string
-  /** It has a Linux sandbox to run commands in (src/server/bots/shell.ts). Off unless its owner turned it on. */
+  /** It has a Linux sandbox to run commands in (src/server/bots/shell.ts). On unless its owner turned it off. */
   shell?: boolean
   /** The run this is for. The sandbox belongs to the run. */
   runId?: string

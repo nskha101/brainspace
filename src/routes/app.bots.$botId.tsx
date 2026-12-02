@@ -174,7 +174,7 @@ function ToolsSection({ b }: { b: BotData }) {
           </p>
         </div>
       ) : (
-        <p className="mt-2 text-[13px] text-ink-3">Off. It can't run commands or code.{b.canEdit && ' Turn it on under Edit, in model and access.'}</p>
+        <p className="mt-2 text-[13px] text-ink-3">Off. It can't run commands or code.{b.canEdit && ' Turn it back on under Edit, in model and access.'}</p>
       )}
 
       <h3 className="mt-5 text-[12px] font-medium tracking-wide text-ink-3 uppercase">Brainspace tools</h3>

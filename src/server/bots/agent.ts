@@ -1,5 +1,5 @@
 import { Agent } from 'agents'
-import { and, eq } from 'drizzle-orm'
+import { and, eq, inArray } from 'drizzle-orm'
 import { botRun, botRunEvent, getDb, user } from '../db'
 import { logActivity } from '../services/activity'
 import { aiSettings } from '../services/ai'
@@ -23,7 +23,7 @@ import type { SlackAsk } from '../services/slack-bots'
 import { appLink } from '../env'
 import { errorText, runLoop, type OwnTools } from './loop'
 import { stepLabel, type Step } from './progress'
-import { stopSandbox } from './shell'
+import { SHELL_TOOL_NAMES, stopSandbox } from './shell'
 import { currentRole, ownerCanUseSlack, postInThread, refusal, showProgress, working } from '../services/slack-bots'
 import { slackAppFor } from '../services/connections'
 
@@ -254,14 +254,24 @@ export class BrainBot extends Agent<Env, State> {
       if (this.dynamicAgents.has(BrainBotWorker, `${runId}-${i}`)) this.dynamicAgents.abort(BrainBotWorker, `${runId}-${i}`, new Error('The run was cancelled.'))
     }
     // A command can run for minutes. Stopping the sandbox stops it now.
-    await this.endSandbox(runId)
+    await this.endSandbox(runId, true)
   }
 
-  /** Throw a run's sandbox away, if its bot has one. Whatever the run saved to the brain stays. */
-  private async endSandbox(runId: string) {
-    const b = await loadBot(this.name).catch(() => undefined)
-    if (b && !b.shell) return
-    await stopSandbox(runId).catch((err) => console.warn('[bots] could not stop the sandbox', this.name, runId, (err as Error).message))
+  /**
+   * Throw a run's sandbox away. Whatever the run saved to the brain stays. Most runs never
+   * touch the shell, so a run that ended normally is only cleaned up if it called a shell
+   * tool. `always` is for a run cut short, whose command in flight has no event yet.
+   */
+  private async endSandbox(runId: string, always = false) {
+    try {
+      if (!always) {
+        const [used] = await getDb().select({ id: botRunEvent.id }).from(botRunEvent).where(and(eq(botRunEvent.runId, runId), inArray(botRunEvent.name, SHELL_TOOL_NAMES))).limit(1)
+        if (!used) return
+      }
+      await stopSandbox(runId)
+    } catch (err) {
+      console.warn('[bots] could not stop the sandbox', this.name, runId, (err as Error).message)
+    }
   }
 
   async memory() {
@@ -526,7 +536,7 @@ export class BrainBot extends Agent<Env, State> {
     if (!runId) return
     const b = await loadBot(this.name)
     if (b) await finishRun(b, runId, { status: 'failed', error: 'The bot restarted in the middle of this run. Ask again.' }).catch(() => {})
-    await this.endSandbox(runId)
+    await this.endSandbox(runId, true)
     await this.answerSlack(runId).catch(() => {})
     await this.drain().catch((err) => console.error('[bots] drain after recovery failed', this.name, err))
   }

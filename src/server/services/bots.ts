@@ -74,6 +74,7 @@ export async function ensureWorkspaceBot(workspaceId: string): Promise<BotRow> {
         ownerId: WORKSPACE_BOT_OWNER,
         connections: [],
         paths: defaultPaths('team'),
+        shell: true,
       })
       .onConflictDoNothing()
     b = (await loadBot(id))!
@@ -248,7 +249,7 @@ export type BotInput = {
   tools?: string[] | null
   connections?: string[] | null
   paths?: { read?: string[]; write?: string[] } | null
-  /** true gives its runs a Linux sandbox to run commands in, false takes it away. */
+  /** Whether its runs get a Linux sandbox to run commands in. A new bot has one unless this is false. */
   shell?: boolean
   enabled?: boolean
   /** true makes a new webhook URL (replacing any old one), false removes it. */
@@ -593,7 +594,8 @@ export async function createBot(actor: Actor, input: BotInput) {
     tools: cleanTools(input.tools),
     connections: await cleanConnections(actor, input.connections),
     paths: cleanPaths(actor, visibility, input.paths),
-    shell: input.shell === true,
+    // On unless the person making it says no.
+    shell: input.shell !== false,
     enabled: input.enabled !== false,
   } satisfies typeof bot.$inferInsert
 

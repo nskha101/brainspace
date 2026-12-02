@@ -5,7 +5,7 @@ import type { ToolSpec } from '../services/ai'
 import * as files from '../services/files'
 
 /**
- * The shell: what a bot gets when its owner turns `shell` on. Three tools over the
+ * The shell: what a bot has unless its owner turns `shell` off. Three tools over the
  * run's sandbox (src/server/bots/sandbox.ts): run a command, copy a file from the
  * brain into the sandbox, and copy one back out.
  *
