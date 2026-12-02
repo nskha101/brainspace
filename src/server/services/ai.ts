@@ -261,7 +261,7 @@ export type ToolMessage =
   | { role: 'assistant'; content: string | null; tool_calls?: { id: string; type: 'function'; function: { name: string; arguments: string } }[] }
   | { role: 'tool'; tool_call_id: string; content: string }
 export type ContentPart = { type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } }
-export type ToolImage = { mimeType: string; data: string }
+export type ToolImage = { mimeType: string; data: string; /** What to call it when telling the model which picture is which. */ name?: string }
 
 let visionCache: { at: number; ids: Set<string> } | undefined
 

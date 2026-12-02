@@ -5,17 +5,21 @@ import { background, getEnv } from '../env'
 import { invalid } from '../errors'
 import { newId } from '../crypto'
 import type { BotRow } from './bots'
+import type { ToolImage } from './ai'
 import { slackAppFor, usableConnections } from './connections'
 import {
   SLACK_BOTS_SCOPES,
   SLACK_DM_SCOPE,
+  SLACK_FILES_SCOPE,
   SlackApiError,
   cleanSlackHandle,
   nameResolver,
+  openSlackFile,
   slackApi,
   slackHandleFrom,
   slackLine,
   slackMentions,
+  type SlackFileRef,
 } from './slack'
 
 /**
@@ -208,6 +212,8 @@ export async function slackStatus(b: BotRow) {
     needsReinstall: !!granted && (general(b) ? SLACK_EVENT_SCOPES : SLACK_BOTS_SCOPES).some((s) => !granted.includes(s)),
     /** Whether the install lets people message the app directly. Installs from before that need a reinstall. */
     dms: !granted || granted.includes(SLACK_DM_SCOPE),
+    /** Whether the install lets a bot look at the images on a message. Installs from before that need a reinstall. */
+    images: !granted || granted.includes(SLACK_FILES_SCOPE),
     suggestedHandle: b.slackHandle ?? slackHandleFrom(b.name),
     eventsReady: !!getEnv().SLACK_SIGNING_SECRET,
   }
@@ -523,9 +529,9 @@ async function recentThread(token: string, channel: string, ts: string): Promise
   return sorted.length <= THREAD_CONTEXT ? sorted : [sorted[0]!, ...sorted.slice(-(THREAD_CONTEXT - 1))]
 }
 
-/** The messages just before this one in the channel, oldest first. */
+/** This message and the ten before it in the channel, oldest first. */
 async function recentChannel(token: string, channel: string, before: string): Promise<Obj[]> {
-  const r = await slackApi(token, 'conversations.history', { channel, latest: before, limit: 10 })
+  const r = await slackApi(token, 'conversations.history', { channel, latest: before, inclusive: true, limit: 11 })
   return ((r.messages ?? []) as Obj[]).sort((a, b) => Number(a.ts) - Number(b.ts))
 }
 
@@ -549,8 +555,7 @@ async function askBot(b: BotRow, e: Obj, teamId: string, who: Asker | undefined,
   const threadTs = dm && !inThread ? null : String(e.thread_ts ?? e.ts)
   const nameOf = nameResolver(app.token)
   const ask = <T,>(p: Promise<T>): Promise<T | null> => p.catch(() => null)
-  const [message, info, link] = await Promise.all([
-    slackLine(e, nameOf),
+  const [info, link] = await Promise.all([
     dm ? null : ask(slackApi(app.token, 'conversations.info', { channel: e.channel })),
     ask(slackApi(app.token, 'chat.getPermalink', { channel: e.channel, message_ts: e.ts })),
   ])
@@ -563,6 +568,9 @@ async function askBot(b: BotRow, e: Obj, teamId: string, who: Asker | undefined,
   const closed = !dm && b.visibility === 'team' && (!ch || !!ch.is_private || !!ch.is_mpim)
   // In a thread, the thread is the context. Otherwise it is what was said just before.
   const raw = (await ask(inThread ? recentThread(app.token, String(e.channel), String(e.thread_ts)) : recentChannel(app.token, String(e.channel), String(e.ts)))) ?? []
+  // Slack's own copy of the message has what the event can leave out: a forwarded message, a file that was still uploading.
+  const stored = raw.find((m) => String(m.ts) === String(e.ts))
+  const message = await slackLine({ ...e, attachments: stored?.attachments ?? e.attachments, files: stored?.files ?? e.files }, nameOf)
   // The app's DM with someone also holds what other bots and flows sent them, some of it private.
   // A team bot gets the person's own messages and its own answers, and nothing else from there.
   const theirOwn = (m: Obj) => (m.bot_id || m.subtype === 'bot_message' ? m.username === b.name : m.user === e.user)
@@ -579,8 +587,10 @@ async function askBot(b: BotRow, e: Obj, teamId: string, who: Asker | undefined,
     from: who.name,
     where,
     ...(dm ? { dm: true } : {}),
+    ...(inThread ? { thread: true } : {}),
     permalink: link?.permalink as string | undefined,
     ...(message.files ? { files: message.files } : {}),
+    ...(message.forwarded ? { forwarded: message.forwarded.map((f) => ({ ...f, text: clipText(f.text) })) } : {}),
     conversationNote: conversation.length ? note : undefined,
     conversation: conversation.length ? conversation : undefined,
   }
@@ -607,6 +617,73 @@ async function askBot(b: BotRow, e: Obj, teamId: string, who: Asker | undefined,
     input: JSON.stringify(input, null, 2),
     private: closed && conversation.length > 0,
   })
+}
+
+// ------------------------------------------------------------------ images
+
+/** The most pictures from Slack a run is shown with a request. It can open a couple more with tools (MAX_IMAGES in bots/loop.ts). */
+const MAX_SLACK_IMAGES = 4
+
+type Carrier = { files?: SlackFileRef[]; forwarded?: { files?: SlackFileRef[] }[] }
+
+/**
+ * The pictures a Slack request came with, for the model to look at: the ones on the
+ * message itself and on anything forwarded in it, then the ones in the thread or DM it
+ * was asked in, newest first. Outside a thread, the channel messages before it are other
+ * conversations, so theirs are left out.
+ *
+ * They are opened with the app's own token, which reaches files in channels the app is
+ * in. The run was already handed those messages, so this shows it nothing new, and it
+ * works for a team bot, which never reads Slack as its owner. `note` says what couldn't
+ * be opened and why, for the bot to pass on.
+ */
+export async function slackPictures(b: Pick<BotRow, 'workspaceId' | 'slackConnectionId'>, input: string | null): Promise<{ images: ToolImage[]; note?: string }> {
+  let ctx: Carrier & { thread?: boolean; dm?: boolean; conversation?: Carrier[] } = {}
+  try {
+    ctx = JSON.parse(input ?? '{}')
+  } catch {}
+  const around = ctx.thread || ctx.dm ? (Array.isArray(ctx.conversation) ? ctx.conversation : []).slice().reverse() : []
+  const refs = new Map<string, SlackFileRef>()
+  for (const m of [ctx, ...around]) {
+    for (const f of [...(m.files ?? []), ...(m.forwarded ?? []).flatMap((x) => x.files ?? [])]) {
+      if (f.id && f.type?.startsWith('image/') && !refs.has(f.id)) refs.set(f.id, f)
+    }
+  }
+  if (!refs.size) return { images: [] }
+  const wanted = [...refs.values()].slice(0, MAX_SLACK_IMAGES)
+  const left = refs.size - wanted.length
+  const app = await slackAppFor(b.workspaceId, b.slackConnectionId).catch(() => null)
+  if (!app) return { images: [], note: "[The images in Slack couldn't be opened: this workspace's Slack connection is gone.]" }
+  const granted = app.install.scope?.split(',')
+  if (granted && !granted.includes(SLACK_FILES_SCOPE)) {
+    return {
+      images: [],
+      note: `[You can't see the images in Slack yet: ${app.name} was installed before it could open files. Tell them an admin has to use Reinstall in Slack on ${app.name} under Connections in Brainspace, and ask them to paste the text for now.]`,
+    }
+  }
+  const opened = await Promise.all(
+    wanted.map(async (f) => {
+      try {
+        const r = await openSlackFile(app.token, f.id!)
+        return 'image' in r && r.image ? { image: { ...r.image, name: f.name } } : { failed: `${f.name}: ${'note' in r && r.note ? r.note : 'not an image.'}` }
+      } catch (err) {
+        const code = err instanceof SlackApiError ? err.code : ''
+        const why =
+          code === 'missing_scope'
+            ? `${app.name} lacks the permission to open files. An admin has to use Reinstall in Slack on it under Connections in Brainspace.`
+            : code === 'file_not_found' || code === 'file_deleted'
+              ? "the app can't see it. It was deleted, or shared from a channel the app isn't in."
+              : (err as Error).message
+        return { failed: `${f.name}: ${why}` }
+      }
+    }),
+  )
+  const failed = opened.flatMap((o) => (o.failed ? [o.failed] : []))
+  const notes = [
+    ...(failed.length ? [`[Couldn't open ${failed.length === 1 ? 'an image' : 'some images'} from Slack. ${failed.join(' ')} Say so if it matters.]`] : []),
+    ...(left > 0 ? [`[${left} more ${left === 1 ? 'image' : 'images'} in the conversation ${left === 1 ? "wasn't" : "weren't"} opened: a request comes with ${MAX_SLACK_IMAGES} at most.]`] : []),
+  ]
+  return { images: opened.flatMap((o) => (o.image ? [o.image] : [])), ...(notes.length ? { note: notes.join('\n\n') } : {}) }
 }
 
 // ------------------------------------------------------------------ answering

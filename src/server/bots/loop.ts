@@ -17,6 +17,9 @@ const BUDGET_MS = 11 * 60_000
 /** Pictures cost tokens on every later turn, so a run only gets to look at a few. */
 const MAX_IMAGES = 6
 
+/** Something the person asking sent: what they wrote, and any pictures that came with it. */
+export type Said = { text: string; images?: ToolImage[] }
+
 export type OwnTools = Record<string, (args: Record<string, unknown>) => Promise<string>>
 
 export function errorText(err: unknown) {
@@ -34,6 +37,8 @@ export async function runLoop(opts: {
   model: string
   system: string
   task: string
+  /** Pictures that came with the task, shown to the model beside it. */
+  images?: ToolImage[]
   /** Set for a subagent: its name, shown beside everything it does. */
   subagent?: string
   /** Tools the calling agent handles itself (memory, subagents). */
@@ -41,7 +46,7 @@ export async function runLoop(opts: {
   /** Told which tools a turn is about to call, before it calls them. It must not throw. */
   onStep?: (steps: Step[]) => Promise<void>
   /** What the person who asked has added since the last time this was called, as messages for the model. It must not throw. */
-  more?: () => Promise<string[]>
+  more?: () => Promise<(string | Said)[]>
 }): Promise<string> {
   const { bot, runId } = opts
   const [run] = await getDb().select({ startedBy: botRun.startedBy, flowRunId: botRun.flowRunId }).from(botRun).where(eq(botRun.id, runId))
@@ -49,19 +54,34 @@ export async function runLoop(opts: {
   const guest = !isWorkspaceBot(bot) && !!run?.startedBy && run.startedBy !== bot.ownerId
   const scope = { ...scopeOf(bot), runId, guest, slackBlock: await slackBlockFor(opts.actor, bot, { guest, flowRunId: run?.flowRunId ?? null }) }
   const tools = toolSpecs(scope, { subagent: !!opts.subagent })
-  const messages: ToolMessage[] = [
-    { role: 'system', content: opts.system },
-    { role: 'user', content: opts.task },
-  ]
+  let seen = 0
+  /** What someone sent, as a message for the model, with as many of its pictures as the run still has room for. */
+  const said = async (s: string | Said): Promise<ToolMessage> => {
+    const { text, images = [] } = typeof s === 'string' ? { text: s } : s
+    if (!images.length) return { role: 'user', content: text }
+    const n = images.length === 1 ? 'is an image' : `are ${images.length} images`
+    if (!(await modelSeesImages(opts.model))) return { role: 'user', content: `${text}\n\n[There ${n} with this, but this bot's model (${opts.model}) can't look at images. Say so if it matters.]` }
+    const shown = images.slice(0, Math.max(MAX_IMAGES - seen, 0))
+    if (!shown.length) return { role: 'user', content: `${text}\n\n[There ${n} with this, but this run has already looked at ${MAX_IMAGES}, which is the most allowed.]` }
+    seen += shown.length
+    const names = shown.map((p, i) => `${i + 1}. ${p.name ?? 'image'}`).join(', ')
+    return {
+      role: 'user',
+      content: [
+        { type: 'text', text: `${text}\n\n[${shown.length === 1 ? 'The image that came with this follows' : 'The images that came with this follow, in order'}: ${names}.]` },
+        ...shown.map((p): ContentPart => ({ type: 'image_url', image_url: { url: `data:${p.mimeType};base64,${p.data}` } })),
+      ],
+    }
+  }
+  const messages: ToolMessage[] = [{ role: 'system', content: opts.system }, await said({ text: opts.task, images: opts.images })]
   const started = Date.now()
   const turns = opts.subagent ? MAX_SUBAGENT_TURNS : MAX_TURNS
   const agent = opts.subagent ?? null
-  let seen = 0
 
   for (let turn = 0; turn < turns; turn++) {
     if ((await runStatus(runId)) !== 'running') throw new AppError('conflict', 'The run was cancelled.')
     const last = turn === turns - 1 || Date.now() - started > BUDGET_MS
-    for (const added of (await opts.more?.()) ?? []) messages.push({ role: 'user', content: added })
+    for (const added of (await opts.more?.()) ?? []) messages.push(await said(added))
     if (last) messages.push({ role: 'user', content: 'You are out of time for this run. Do not call any more tools. Say what you finished and what is left.' })
     const res = await chatTools(bot.workspaceId, { model: opts.model, messages, tools: last ? [] : tools })
     await addUsage(runId, res.tokens)
@@ -72,7 +92,7 @@ export async function runLoop(opts: {
       const added = last ? [] : ((await opts.more?.()) ?? [])
       if (!added.length) return text || 'Finished without a summary.'
       if (text) messages.push({ role: 'assistant', content: text })
-      for (const a of added) messages.push({ role: 'user', content: a })
+      for (const a of added) messages.push(await said(a))
       continue
     }
     if (res.text.trim()) await addEvent(bot, runId, { kind: 'say', agent, output: res.text.trim() })

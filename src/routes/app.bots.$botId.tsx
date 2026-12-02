@@ -284,6 +284,15 @@ function SlackCard({ b }: { b: BotData }) {
               </>
             )}
           </p>
+          {!s.images && (
+            <p className="mt-2 text-[12.5px] text-ink-3">
+              It can't look at screenshots and other images people attach until the Slack app has a new permission.{' '}
+              <Link to="/app/connections" className="font-medium text-ink underline">
+                Use Reinstall in Slack on the connection
+              </Link>
+              .
+            </p>
+          )}
           {!s.eventsReady && <p className="mt-2 text-[12.5px] text-danger">This Brainspace server isn't receiving Slack messages yet, so it won't answer. It needs the Slack app's signing secret (docs/slack-app.md).</p>}
           {b.canEdit && (
             <div className="mt-3 flex flex-wrap gap-2">

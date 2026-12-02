@@ -127,7 +127,7 @@ export function AddConnection({
             ) : (
               <p>
                 {slackAppReady ? 'Paste' : "Add to Slack isn't set up on this server. Paste"} a bot token from a Slack app you made. It needs
-                the chat:write scope, plus files:write for files and channels:read to find channels by name.
+                the chat:write scope, plus files:write for files, files:read for bots to see images, and channels:read to find channels by name.
               </p>
             )}
             {slackAppReady && (

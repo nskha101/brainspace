@@ -15,6 +15,8 @@ export const SLACK_BOT_SCOPES = [
   'chat:write.public',
   'chat:write.customize',
   'files:write',
+  // Opens the screenshots and other files on a message a bot is asked about (slack-bots.ts).
+  'files:read',
   'channels:read',
   'groups:read',
   'channels:join',
@@ -35,6 +37,9 @@ export const SLACK_BOT_SCOPES = [
 
 /** What an install needs before people can message the app directly. Older installs lack it until reinstalled. */
 export const SLACK_DM_SCOPE = 'im:history'
+
+/** What an install needs before a bot can look at the files on a message. Older installs lack it until reinstalled. */
+export const SLACK_FILES_SCOPE = 'files:read'
 
 /** Scopes an install needs before bots can be asked things in Slack. Older installs lack them until reinstalled. */
 export const SLACK_BOTS_SCOPES = ['usergroups:write', 'usergroups:read', 'channels:history', 'groups:history']
@@ -596,7 +601,8 @@ async function findUser(c: Ctx, a: Obj) {
 // Reading Slack as a person (their user token)
 
 /** One Slack message as plain data: who, when, what, and anything forwarded or attached. */
-export type SlackLine = { ts: string; at: string; user?: string; name: string; text: string; forwarded?: { from?: string; text: string }[]; files?: { id?: string; name: string; type?: string }[]; thread_ts?: string; replies?: number }
+export type SlackFileRef = { id?: string; name: string; type?: string }
+export type SlackLine = { ts: string; at: string; user?: string; name: string; text: string; forwarded?: { from?: string; text: string; files?: SlackFileRef[] }[]; files?: SlackFileRef[]; thread_ts?: string; replies?: number }
 
 /** Looks up display names once per call. */
 export function nameResolver(token: string, f?: Fetch) {
@@ -623,11 +629,18 @@ async function nameMentions(text: string, nameOf: (id: string) => Promise<string
 
 export async function slackLine(m: Obj, nameOf: (id: string | undefined) => Promise<string>): Promise<SlackLine> {
   const attachments = (Array.isArray(m.attachments) ? m.attachments : []) as Obj[]
-  const forwarded = attachments
-    .filter((a) => a.text || a.fallback)
-    .map((a) => ({ from: (a.author_name || a.author_subname || a.title || undefined) as string | undefined, text: String(a.text || a.fallback).slice(0, 4000) }))
   // The id is what view_file takes to open one.
-  const files = ((Array.isArray(m.files) ? m.files : []) as Obj[]).map((x) => ({ id: str(x.id), name: String(x.title || x.name || 'file'), type: str(x.mimetype) }))
+  const filesOf = (x: Obj): SlackFileRef[] => ((Array.isArray(x.files) ? x.files : []) as Obj[]).map((f) => ({ id: str(f.id), name: String(f.title || f.name || 'file'), type: str(f.mimetype) }))
+  // A forwarded message can be nothing but a screenshot, so one with files counts even without text.
+  const forwarded = attachments
+    .map((a) => ({ a, files: filesOf(a) }))
+    .filter(({ a, files }) => a.text || a.fallback || files.length)
+    .map(({ a, files }) => ({
+      from: (a.author_name || a.author_subname || a.title || undefined) as string | undefined,
+      text: String(a.text || a.fallback || '').slice(0, 4000),
+      ...(files.length ? { files } : {}),
+    }))
+  const files = filesOf(m)
   return {
     ts: String(m.ts),
     at: new Date(Number(m.ts) * 1000).toISOString().slice(0, 16).replace('T', ' ') + ' UTC',
@@ -694,15 +707,20 @@ function base64(bytes: Uint8Array) {
 
 /** The result carries `image` when the file is a picture; the caller turns that into an image the model can see. */
 async function viewFile(c: Ctx, a: Obj) {
-  const token = userToken(c)
-  const info = await slackApi(token, 'files.info', { file: required(a, 'file') }, c.fetch)
+  return openSlackFile(userToken(c), required(a, 'file'), c.fetch)
+}
+
+/** Open a Slack file with a token that has files:read: a person's own, or the app's for a file in a channel it is in. */
+export async function openSlackFile(token: string, id: string, fetcher?: Fetch) {
+  const c = { fetch: fetcher }
+  const info = await slackApi(token, 'files.info', { file: id }, fetcher)
   const f = (info.file ?? {}) as Obj
   const meta = { id: f.id as string, name: String(f.title || f.name || 'file'), type: String(f.mimetype ?? ''), size: Number(f.size ?? 0) }
   const get = async (url: string) => {
     const res = await (c.fetch ?? fetch)(url, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(30_000) })
     // Without files:read Slack answers with its sign-in page instead of the file.
     if (!res.ok || (res.headers.get('content-type') ?? '').startsWith('text/html')) {
-      throw new AppError('forbidden', "Slack wouldn't hand over that file.", { hint: 'Their Slack account needs the files:read permission. Reconnecting it under Connections grants the current ones.' })
+      throw new AppError('forbidden', "Slack wouldn't hand over that file.", { hint: 'The Slack token needs the files:read permission. Reconnecting Slack under Connections grants the current ones.' })
     }
     return res
   }
