@@ -9,7 +9,7 @@ COPY --from=docker.io/cloudflare/sandbox:1.0.3 /usr/local/bin/sandbox-shim /usr/
 
 RUN apt-get update \
   && apt-get install -y --no-install-recommends \
-    bash ca-certificates curl wget git jq unzip zip ripgrep sqlite3 file less procps \
+    bash ca-certificates curl wget git jq unzip zip ripgrep sqlite3 file less procps iproute2 \
     python3 python3-pip python3-venv poppler-utils \
   && rm -rf /var/lib/apt/lists/*
 

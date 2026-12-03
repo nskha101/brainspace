@@ -35,6 +35,17 @@ const ENV = {
   PIP_ROOT_USER_ACTION: 'ignore',
 }
 
+/** Without the internet, the tools that would fetch give up on the first try instead of retrying. */
+const OFFLINE_ENV = { ...ENV, PIP_RETRIES: '0', PIP_DEFAULT_TIMEOUT: '5', npm_config_offline: 'true', npm_config_fetch_retries: '0' }
+
+/**
+ * Run once in a container that has no internet. The network only drops what is sent, so a
+ * command that tries it would hang until its time limit. This makes it fail at once: names
+ * resolve against a port nobody listens on, and with no default route a connection to an
+ * address is refused by the kernel. Each step is tried on its own, since either may not be allowed.
+ */
+const OFFLINE_SETUP = "echo 'nameserver 127.0.0.1' > /etc/resolv.conf 2>/dev/null; ip route del default 2>/dev/null; ip -6 route del default 2>/dev/null; true"
+
 const message = (err: unknown) => String((err as Error)?.message ?? err)
 
 /** Read a stream to its end, keeping only the first and last part of what came through. */
@@ -87,6 +98,8 @@ async function collect(stream: ReadableStream<Uint8Array> | null | undefined, st
 export class BotSandbox extends DurableObject<Env> {
   private files?: Files
   private stopped = false
+  /** The offline setup, while it runs. Commands wait for it. */
+  private setup?: Promise<void>
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env)
@@ -102,8 +115,16 @@ export class BotSandbox extends DurableObject<Env> {
     if (!container.running) {
       // Whoever starts the container decides its network for the run. It holds no credentials either way.
       container.start({ image: container.images.shell, enableInternet: internet, instance: 'standard-1' })
+      // Set before anything is awaited, so a second caller arriving meanwhile waits for it too.
+      if (!internet) {
+        this.setup = (async () => {
+          const p = await container.exec(['timeout', '10', 'bash', '-c', OFFLINE_SETUP], { env: ENV })
+          await p.exitCode
+        })().catch(() => {})
+      }
       await container.setInactivityTimeout(INACTIVITY_MS)
     }
+    await this.setup
     this.files ??= new Files(container)
     return { container, files: this.files }
   }
@@ -114,7 +135,7 @@ export class BotSandbox extends DurableObject<Env> {
     const { container } = await this.box(opts.internet)
     const seconds = Math.max(1, Math.floor(opts.timeoutSeconds))
     // timeout puts the command in its own process group and signals the whole group, so what bash started stops too.
-    const process = await container.exec(['timeout', '--signal=TERM', '--kill-after=5', String(seconds), 'bash', '-lc', command], { cwd: opts.cwd || WORKSPACE, env: ENV })
+    const process = await container.exec(['timeout', '--signal=TERM', '--kill-after=5', String(seconds), 'bash', '-lc', command], { cwd: opts.cwd || WORKSPACE, env: opts.internet ? ENV : OFFLINE_ENV })
     let gaveUp = false
     let timer: ReturnType<typeof setTimeout> | undefined
     // Something the command left running can hold its output open after it exits. Stop waiting on it then.
