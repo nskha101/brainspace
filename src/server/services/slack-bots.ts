@@ -1,6 +1,6 @@
 import { and, eq, inArray, lt, ne, sql } from 'drizzle-orm'
 import type { Actor } from '../actor'
-import { bot, botRun, botSlackThread, getDb, member, user, type Role } from '../db'
+import { bot, botRun, botSlackThread, getDb, member, user, type Role, type SlackWatch } from '../db'
 import { background, getEnv } from '../env'
 import { invalid } from '../errors'
 import { newId } from '../crypto'
@@ -14,6 +14,7 @@ import {
   SlackApiError,
   cleanSlackHandle,
   nameResolver,
+  resolveChannel,
   openSlackFile,
   slackApi,
   slackHandleFrom,
@@ -247,9 +248,10 @@ export async function handleSlackEvents(req: Request): Promise<Response> {
   }
   if (body.type === 'url_verification') return new Response(String(body.challenge ?? ''), { headers: { 'Content-Type': 'text/plain' } })
   // Redeliveries are handled like first deliveries: Slack also retries ones that never got here,
-  // and each bot takes a given message once (askSlack keys on channel and ts).
+  // and each bot takes a given message once (askSlack and watchSlack key on channel and ts).
   if (body.type === 'event_callback' && body.event?.type === 'message') {
     background(route(body).catch((err) => console.error('[slack-bots] event failed', body.event_id, err)))
+    background(watch(body).catch((err) => console.error('[slack-bots] watch failed', body.event_id, err)))
     // People who connected their own Slack account: their flows' Slack triggers. A redelivery already started its runs.
     if (!req.headers.get('x-slack-retry-num')) {
       background(import('./slack-account').then((m) => m.deliverEvent(body)).catch((err) => console.error('[slack-account] event failed', body.event_id, err)))
@@ -684,6 +686,180 @@ export async function slackPictures(b: Pick<BotRow, 'workspaceId' | 'slackConnec
     ...(left > 0 ? [`[${left} more ${left === 1 ? 'image' : 'images'} in the conversation ${left === 1 ? "wasn't" : "weren't"} opened: a request comes with ${MAX_SLACK_IMAGES} at most.]`] : []),
   ]
   return { images: opened.flatMap((o) => (o.image ? [o.image] : [])), ...(notes.length ? { note: notes.join('\n\n') } : {}) }
+}
+
+// ------------------------------------------------------------------ watching a channel
+
+/**
+ * A bot can watch one Slack channel the app is in. A new top-level message there
+ * that has every phrase the watch lists starts a run with that message, whoever
+ * posted it. That is how a bot reacts to what another app posts (a billing alert,
+ * a monitor), which no mention can do. The run is handed the message and its ts,
+ * and replies under it with the Slack connection if its job is to.
+ *
+ * What the app posts as itself never wakes a bot, so one that posts in the channel
+ * it watches doesn't set itself off.
+ */
+
+const MAX_WATCH_PHRASES = 5
+const MAX_WATCH_RUNS_PER_HOUR = 120
+
+export type SlackWatchInput = { channel: string; contains?: string[] | null }
+
+/** A message from a watched channel, handed to the bot's agent. */
+export type SlackWatched = {
+  /** channel:ts of the message, so a redelivered event wakes the bot once. */
+  key: string
+  /** What the run is shown, as JSON. */
+  body: string
+  /** The channel isn't open to everyone who can see the bot, so the run is for its owner alone. */
+  private: boolean
+}
+
+/** Whether this person is in the channel, going by the email Slack has for them. */
+async function inChannel(token: string, channel: string, email: string) {
+  const found = await slackApi(token, 'users.lookupByEmail', { email }).catch(() => null)
+  const id = found?.user?.id as string | undefined
+  if (!id) return false
+  let cursor: string | undefined
+  for (let page = 0; page < 10; page++) {
+    const r = await slackApi(token, 'conversations.members', { channel, limit: 1000, cursor })
+    if (((r.members ?? []) as string[]).includes(id)) return true
+    cursor = r.response_metadata?.next_cursor || undefined
+    if (!cursor) break
+  }
+  return false
+}
+
+/**
+ * Point a bot at a channel. `owner` is the bot's owner: they have to be allowed to use the
+ * Slack connection, and to be in the channel themselves when it is private, since they
+ * read what the bot is handed from it.
+ */
+export async function watchChannel(owner: Actor, b: Pick<BotRow, 'workspaceId' | 'slackConnectionId'>, input: SlackWatchInput): Promise<{ slackWatch: SlackWatch; slackWatchTeamId: string }> {
+  const app = (await appForOwner(owner, b)) ?? (await appForOwner(owner, { workspaceId: b.workspaceId, slackConnectionId: null }, true))
+  if (!app) {
+    const any = await slackAppFor(b.workspaceId)
+    throw invalid(any ? "You can't use this workspace's Slack connection." : 'This workspace has no Slack connection yet.', any ? 'Ask an admin to give you access to it under Connections.' : 'Add Slack under Connections first, then set the watch.')
+  }
+  const granted = app.install.scope?.split(',')
+  if (granted && SLACK_EVENT_SCOPES.some((s) => !granted.includes(s))) {
+    throw invalid(`${app.name} was installed before the app could read channel messages.`, `Open Connections and use Reinstall in Slack on ${app.name}, then set the watch again.`)
+  }
+  const appName = app.install.botName ?? 'Brainspace'
+  const raw = String(input.channel ?? '').trim()
+  if (!raw || /^<?@|^[UWD][A-Z0-9]{6,}$|^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(raw)) throw invalid('Pass the channel to watch, as its ID (C0123ABCD) or #name.', 'A bot watches a channel, not a person or a direct message.')
+  const api = (method: string, args?: Obj) => slackApi(app.token, method, args)
+  const { id } = await resolveChannel({ api, botName: appName } as unknown as Parameters<typeof resolveChannel>[0], raw)
+  const invite = `Type /invite @${appName} in the channel, then set the watch again.`
+  let ch: Obj | undefined
+  try {
+    ch = (await api('conversations.info', { channel: id })).channel as Obj | undefined
+  } catch (err) {
+    if (err instanceof SlackApiError && err.code === 'channel_not_found') throw invalid(`The ${appName} app can't see that channel.`, invite)
+    throw err
+  }
+  if (!ch || ch.is_im || ch.is_mpim) throw invalid('That is not a channel.', 'A bot watches a channel, not a direct message.')
+  if (ch.is_archived) throw invalid(`#${ch.name} is archived.`)
+  const closed = !!ch.is_private
+  if (!ch.is_member) {
+    if (closed) throw invalid(`The ${appName} app isn't in #${ch.name}, so it gets none of its messages.`, invite)
+    await api('conversations.join', { channel: id }).catch(() => {
+      throw invalid(`The ${appName} app couldn't join #${ch!.name}.`, invite)
+    })
+  }
+  if (closed && !(await inChannel(app.token, id, owner.email))) {
+    throw invalid(`You're not in #${ch.name} in Slack, so you can't have a bot watch it.`, `Slack has no member of that channel with the email ${owner.email}. Join the channel, or pick one you are in.`)
+  }
+  const contains = [...new Set((input.contains ?? []).map((p) => String(p).trim()).filter(Boolean))]
+  if (contains.length > MAX_WATCH_PHRASES) throw invalid(`A watch takes at most ${MAX_WATCH_PHRASES} phrases.`)
+  if (contains.some((p) => p.length > 200)) throw invalid('Keep each phrase under 200 characters.')
+  return { slackWatch: { connectionId: app.connectionId, channel: id, name: ch.name ? String(ch.name) : null, private: closed, contains }, slackWatchTeamId: app.install.teamId }
+}
+
+/** Every piece of text in a message: its own, and what its blocks and attachments say. Apps often leave `text` nearly empty. */
+export function messageText(e: Obj): string {
+  const out: string[] = []
+  const walk = (v: unknown, depth: number) => {
+    if (depth > 12 || v == null) return
+    if (typeof v === 'string') {
+      if (v.trim()) out.push(v)
+    }
+    else if (Array.isArray(v)) for (const x of v) walk(x, depth + 1)
+    else if (typeof v === 'object') {
+      for (const [k, x] of Object.entries(v as Obj)) {
+        // Strings under these keys are what a person reads. Everything else (ids, urls, styles) is not.
+        if (typeof x === 'string' ? ['text', 'fallback', 'pretext', 'title', 'value', 'author_name', 'footer', 'alt_text'].includes(k) : true) walk(x, depth + 1)
+      }
+    }
+  }
+  walk({ text: e.text, blocks: e.blocks, attachments: e.attachments }, 0)
+  return [...new Set(out)].join('\n')
+}
+
+/** Whether a message has every phrase of a watch. Case is ignored. A watch with no phrases takes every message. */
+export const watchMatches = (w: Pick<SlackWatch, 'contains'>, text: string) => {
+  const t = text.toLowerCase()
+  return w.contains.every((p) => t.includes(p.toLowerCase()))
+}
+
+async function watch(body: Obj) {
+  const e = body.event as Obj
+  // New top-level messages only: no edits, deletes or joins, and no replies in a thread.
+  if (e.subtype && e.subtype !== 'bot_message' && e.subtype !== 'file_share') return
+  if ((e.thread_ts && e.thread_ts !== e.ts) || e.channel_type === 'im' || e.channel_type === 'mpim' || e.user === 'USLACKBOT') return
+  const teamId = String(body.team_id ?? '')
+  const channel = String(e.channel ?? '')
+  if (!teamId || !channel) return
+  const bots = (await getDb().select().from(bot).where(and(eq(bot.slackWatchTeamId, teamId), eq(bot.enabled, true)))).filter((b) => b.slackWatch?.channel === channel)
+  if (!bots.length) return
+  // What this app posted as itself, a bot's own reply included, wakes nobody. A message a person
+  // had it send as them (their connected account) is that person's message, and counts.
+  if (e.app_id && e.app_id === body.api_app_id && (e.bot_id || !e.user)) return
+  const text = messageText(e)
+  const botAuth = ((body.authorizations ?? []) as Obj[]).find((a) => a.is_bot)
+  for (const b of bots) {
+    const w = b.slackWatch!
+    if (!watchMatches(w, text)) continue
+    const app = await slackAppFor(b.workspaceId, w.connectionId)
+    if (!app || app.install.teamId !== teamId || (e.user && e.user === app.install.botUserId)) continue
+    // Slack names one install per event. When it is someone's connected account, the app may have left the channel since.
+    if (!botAuth) {
+      const info = await slackApi(app.token, 'conversations.info', { channel }).catch(() => null)
+      if (!info?.channel?.is_member) continue
+    }
+    const [recent] = await getDb()
+      .select({ n: sql<number>`count(*)` })
+      .from(botRun)
+      .where(and(eq(botRun.botId, b.id), eq(botRun.trigger, 'watch'), sql`${botRun.createdAt} > ${Date.now() - 3600_000}`))
+    if ((recent?.n ?? 0) >= MAX_WATCH_RUNS_PER_HOUR) {
+      console.warn('[slack-bots] watch over its hourly limit', b.id)
+      continue
+    }
+    const [line, link] = await Promise.all([
+      slackLine(e, nameResolver(app.token)),
+      slackApi(app.token, 'chat.getPermalink', { channel, message_ts: e.ts }).catch(() => null),
+    ])
+    const message = {
+      channel,
+      channelName: w.name ? `#${w.name}` : undefined,
+      ts: String(e.ts),
+      permalink: link?.permalink as string | undefined,
+      at: line.at,
+      from: line.name,
+      // An app's message can be all blocks, with nothing in `text`.
+      text: clipText(line.text.trim() || text),
+      ...(line.forwarded ? { forwarded: line.forwarded } : {}),
+      ...(line.files ? { files: line.files } : {}),
+    }
+    const { watchFromSlack } = await import('./bots')
+    await watchFromSlack(b, {
+      key: `${channel}:${e.ts}`,
+      body: JSON.stringify(message, null, 2),
+      // A team bot's runs are open to everyone it is shared with, and a private channel is not.
+      private: b.visibility === 'team' && w.private,
+    }).catch((err) => console.error('[slack-bots] watch run failed', b.id, err))
+  }
 }
 
 // ------------------------------------------------------------------ answering

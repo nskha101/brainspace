@@ -17,7 +17,7 @@ import { checkCron, describeCron, flowAudience, nextRun } from './flows'
 import { actorFor } from './workspaces'
 import { cleanIcon } from '../../lib/icons'
 import { slugify } from '../templates-text'
-import { disableSlack, enableSlack, joinSlack, renameSlackGroup, slackStatus, type SlackAsk } from './slack-bots'
+import { disableSlack, enableSlack, joinSlack, renameSlackGroup, slackStatus, watchChannel, type SlackAsk, type SlackWatchInput, type SlackWatched } from './slack-bots'
 
 /**
  * Bots: agents that run on a schedule. A person's agent sets one up (what to
@@ -260,6 +260,8 @@ export type BotInput = {
   slack?: boolean
   /** The bot's Slack handle (its user group), without the @. Defaults to one made from its name. */
   slackHandle?: string | null
+  /** A Slack channel to watch: a new message there with every phrase in `contains` starts a run. Null stops watching. */
+  slackWatch?: SlackWatchInput | null
 }
 
 function defaultPaths(visibility: 'private' | 'team'): BotPaths {
@@ -407,6 +409,8 @@ function botInfo(actor: Actor, b: BotRow, people: Map<string, string>) {
     /** That sandbox can reach the internet. False: commands work only with what is installed and the files the bot copies in. */
     shellInternet: b.shellInternet,
     slack: b.slackEnabled ? { handle: b.slackHandle } : null,
+    /** The Slack channel it watches, and the phrases a message there needs to wake it. */
+    slackWatch: b.slackWatch ? { channel: b.slackWatch.channel, name: b.slackWatch.name, private: b.slackWatch.private, contains: b.slackWatch.contains } : null,
     nextRunAt: b.enabled && b.nextRunAt ? b.nextRunAt.getTime() : null,
     lastRun: b.lastRunId ? { id: b.lastRunId, status: b.lastStatus, at: b.lastRunAt?.getTime() ?? null } : null,
   }
@@ -611,7 +615,9 @@ export async function createBot(actor: Actor, input: BotInput) {
 
   // Its Slack handle first, so a handle that's taken stops the bot being made.
   const slack = input.slack ? await enableSlack(actor, { ...values, slackEnabled: false, slackConnectionId: null, slackTeamId: null, slackGroupId: null, slackHandle: null } as BotRow, { handle: input.slackHandle }) : undefined
-  await db.insert(bot).values({ ...values, ...slack?.set })
+  // The same for the channel it watches: one the app or its owner isn't in stops it too.
+  const watching = input.slackWatch ? await watchChannel(actor, { workspaceId: actor.workspaceId, slackConnectionId: slack?.set.slackConnectionId ?? null }, input.slackWatch) : undefined
+  await db.insert(bot).values({ ...values, ...slack?.set, ...watching })
   const hook = input.webhook ? await newWebhook(values.id) : undefined
   await (await agent(values.id)).sync()
   await logActivity(actor, 'bot_create', { details: { bot: name, botId: values.id, schedule: values.cron ? describeCron(values.cron, timezone) : 'on demand' }, audience: audienceOf(values) })
@@ -634,7 +640,7 @@ export async function updateBot(actor: Actor, ref: string, input: BotInput) {
   const general = isWorkspaceBot(b)
   if (general) {
     // The workspace's own bot is everyone's to shape, but not to hide, schedule or point elsewhere.
-    const fixed = (['visibility', 'people', 'cron', 'webhook', 'paths'] as const).filter((k) => input[k] !== undefined)
+    const fixed = (['visibility', 'people', 'cron', 'webhook', 'slackWatch', 'paths'] as const).filter((k) => input[k] !== undefined)
     if (fixed.length) {
       throw invalid(
         `${b.name} is the workspace's own bot, so its ${fixed.join(', ')} can't change.`,
@@ -680,6 +686,8 @@ export async function updateBot(actor: Actor, ref: string, input: BotInput) {
     set.pausedReason = null
   }
   if (input.webhook === false) set.webhookTokenHash = null
+  if (input.slackWatch === null) Object.assign(set, { slackWatch: null, slackWatchTeamId: null })
+  else if (input.slackWatch) Object.assign(set, await watchChannel(actor, b, input.slackWatch))
   if (set.name && set.name.toLowerCase() !== b.name.toLowerCase()) {
     const [taken] = await getDb().select({ id: bot.id }).from(bot).where(and(eq(bot.workspaceId, b.workspaceId), eq(bot.ownerId, b.ownerId), sql`lower(${bot.name}) = ${set.name.toLowerCase()}`))
     if (taken) throw new AppError('conflict', `You already have a bot called "${set.name}".`)
@@ -737,7 +745,7 @@ async function failStale(botId: string) {
 /**
  * A request is someone asking and waiting on the answer: an ask in Slack, or the
  * workspace's own bot asked from its page. Every other run is a job, the bot's
- * own work: a scheduled run, a webhook batch, a flow step, Run now.
+ * own work: a scheduled run, a webhook batch, messages from a channel it watches, a flow step, Run now.
  */
 const isRequest = (b: BotRow, trigger: BotRunRow['trigger']) => trigger === 'slack' || (trigger === 'manual' && isWorkspaceBot(b))
 
@@ -894,6 +902,11 @@ export async function handleWebhook(token: string, body: string) {
 /** Someone asked the bot something in Slack. Its agent answers in the thread, now or once it has room. */
 export async function askFromSlack(b: BotRow, ask: SlackAsk) {
   return (await agent(b.id)).askSlack(ask)
+}
+
+/** A message landed in the Slack channel the bot watches. Its agent runs now, or right after its current job. */
+export async function watchFromSlack(b: BotRow, message: SlackWatched) {
+  return (await agent(b.id)).watchSlack(message)
 }
 
 // ------------------------------------------------------------------ bots as flow steps

@@ -46,6 +46,14 @@ const settings = {
     .nullable()
     .optional()
     .describe('Its Slack handle without the @, like "research-bot". Defaults to one made from the bot\'s name. Has to be free in that Slack workspace.'),
+  slackWatch: z
+    .object({
+      channel: z.string().describe('The channel to watch: its ID (C0123ABCD) or #name. The Brainspace app has to be in it; it joins a public channel by itself, and a private one needs /invite first.'),
+      contains: z.array(z.string().max(200)).max(5).optional().describe('Phrases a message must all contain to wake the bot, ignoring case, like ["Charge Failed", "Charge ID"]. Checked against everything the message shows, blocks and attachments included. Leave out to wake on every message.'),
+    })
+    .nullable()
+    .optional()
+    .describe('Wake the bot when a message is posted in a Slack channel, whoever posts it, another app included (a billing alert, a monitor, a form). Each new top-level message that has every phrase starts a run that is handed the message with its channel and ts; messages that land during a run wait for the next one. Nothing is posted for the bot: to reply under the message, give it the slack connection and have its instructions post with thread_ts set to that ts. The app\'s own posts, replies in threads and edits never wake it. On a private channel you have to be in the channel yourself, and a team bot\'s runs from it are private to you. One channel per bot. Null stops watching.'),
   paths: z
     .object({
       read: z.array(z.string()).optional().describe('Folders or files it may read, e.g. ["/team/research"].'),
@@ -78,7 +86,7 @@ export const BOT_TOOLS: ToolDef[] = [
     name: 'bot_create',
     title: 'Create a bot',
     description:
-      'Set up a bot that does a job on a schedule, as you, without anyone opening a chat. Write instructions the way you would brief a colleague: what to check, where to write the result, what to skip. You choose the schedule from what the user asked for ("every Monday morning" is cron "0 9 * * 1" in their timezone; "keep an eye on" is usually hourly or daily, not every 15 minutes). A bot reads and changes docs and databases, calls connections, runs flows and can hand work to subagents, and can run commands in a Linux sandbox (shell: false takes that away); every change is versioned and shows in the activity log under the bot\'s name. Besides a schedule, a bot can be woken by a webhook (webhook: true), asked things in Slack by its @handle (slack: true), or run as a step of a flow (bots.run in flow code). Private by default; visibility "team" shares it and limits it to /team, and people shares it with only the people named. Tell the user the schedule and what it may touch, then run it once with bot_run to check it.',
+      'Set up a bot that does a job on a schedule, as you, without anyone opening a chat. Write instructions the way you would brief a colleague: what to check, where to write the result, what to skip. You choose the schedule from what the user asked for ("every Monday morning" is cron "0 9 * * 1" in their timezone; "keep an eye on" is usually hourly or daily, not every 15 minutes). A bot reads and changes docs and databases, calls connections, runs flows and can hand work to subagents, and can run commands in a Linux sandbox (shell: false takes that away); every change is versioned and shows in the activity log under the bot\'s name. Besides a schedule, a bot can be woken by a webhook (webhook: true), by messages in a Slack channel it watches (slackWatch), asked things in Slack by its @handle (slack: true), or run as a step of a flow (bots.run in flow code). Private by default; visibility "team" shares it and limits it to /team, and people shares it with only the people named. Tell the user the schedule and what it may touch, then run it once with bot_run to check it.',
     schema: z.object({
       name: z.string().max(60).describe('A name people will recognize in a list, e.g. "Monday competitor digest".'),
       instructions: z.string().describe('What to do on every run. The bot sees nothing else from this conversation.'),
@@ -93,7 +101,7 @@ export const BOT_TOOLS: ToolDef[] = [
     name: 'bot_update',
     title: 'Change a bot',
     description:
-      'Change a bot you own: its instructions, schedule, model, tools, connections, paths, shell, shellInternet, name, icon, visibility, who it is shared with or whether it answers in Slack. Pass only what changes. enabled false pauses it and true resumes it (an admin can pause any team bot). Sharing a private bot with the team takes it out of your /me space. Any member can change the workspace\'s own bot (kind "workspace"): its name, icon, description, instructions, model, tools, connections, shell and whether it answers in Slack. Its visibility, schedule, webhook and paths are fixed.',
+      'Change a bot you own: its instructions, schedule, model, tools, connections, paths, shell, shellInternet, name, icon, visibility, who it is shared with, whether it answers in Slack or the Slack channel it watches. Pass only what changes. enabled false pauses it and true resumes it (an admin can pause any team bot). Sharing a private bot with the team takes it out of your /me space. Any member can change the workspace\'s own bot (kind "workspace"): its name, icon, description, instructions, model, tools, connections, shell and whether it answers in Slack. Its visibility, schedule, webhook, Slack watch and paths are fixed.',
     schema: z.object({
       bot: botRef,
       name: z.string().max(60).optional(),
@@ -118,7 +126,7 @@ export const BOT_TOOLS: ToolDef[] = [
   {
     name: 'bot_runs',
     title: 'Bot runs',
-    description: 'Recent runs, newest first, with what each bot said it did and what started each one (schedule, a person, a webhook or a flow). Filter by bot or status.',
+    description: 'Recent runs, newest first, with what each bot said it did and what started each one (schedule, a person, a webhook, a flow, or a message in the Slack channel it watches). Filter by bot or status.',
     schema: z.object({
       bot: botRef.optional(),
       status: z.enum(['queued', 'running', 'succeeded', 'failed', 'cancelled']).optional(),

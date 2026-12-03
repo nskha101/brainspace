@@ -42,6 +42,19 @@ A bot's owner can turn Slack on for it (the Slack card on the bot's page, or `sl
 - User groups need a paid Slack plan, and a workspace can stop members creating them. Where the app can't create one, the bot still works as `@Brainspace <bot name> ...`. That form also works for bots that have a handle. `@Brainspace` followed by anything else goes to the workspace's own bot.
 - Each request is one run, and a bot answers up to ten at once, alongside any scheduled or webhook run it has going. Requests past that wait their turn, and a bot takes at most 120 Slack requests an hour.
 
+### Watching a channel
+
+A bot can also be woken by what is posted in a channel, with no mention: `slackWatch: { channel, contains }` on `bot_create` / `bot_update`, or the Slack channel watch card on its page. Each new top-level message in that channel that has every phrase in `contains` starts a run that is handed the message, its channel and its ts. That covers messages other apps post (a billing alert, a monitor), which the mention path ignores.
+
+- One channel per bot. The app joins a public channel when the watch is set; a private one needs `/invite @Brainspace` first, and the bot's owner has to be a member of it in Slack, matched by email.
+- The match ignores case and reads everything the message shows: its text, blocks and attachments. No phrases means every message.
+- Replies in threads, edits, deletes and anything this app posted are skipped, so a bot that replies in the channel it watches doesn't wake itself.
+- The run posts nothing by itself. A bot that should reply under the message does it with the Slack connection and `thread_ts`.
+- Messages go into an inbox in the bot's agent, like webhook events: one run at a time, and what lands during a run is batched into the next. At most 120 runs an hour.
+- A team bot's run from a private channel is private to the bot's owner, the same as a request that was handed a private channel's messages.
+
+Code: `watchChannel` and `watch` in `src/server/services/slack-bots.ts`, `watchSlack` in `src/server/bots/agent.ts`.
+
 ### Messaging the app directly
 
 Nobody has to be in a channel to ask. Open Brainspace under Apps in Slack and write to it, with no mention. Every bot that is on in Slack can be reached this way, by the same people who can ask it in a channel.

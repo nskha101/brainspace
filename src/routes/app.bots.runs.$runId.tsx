@@ -108,9 +108,10 @@ function RunPage() {
     }
   }
 
-  // A webhook run holds every event it took, as a JSON list of bodies. A flow run holds one input.
+  // A webhook run holds every event it took, as a JSON list of bodies, and a run from a watched
+  // Slack channel holds its messages the same way. A flow run holds one input.
   let inputs: string[] = r.input ? [r.input] : []
-  if (r.input && r.trigger === 'webhook') {
+  if (r.input && (r.trigger === 'webhook' || r.trigger === 'watch')) {
     try {
       inputs = JSON.parse(r.input) as string[]
     } catch {
@@ -193,7 +194,7 @@ function RunPage() {
       {inputs.length > 0 && (
         <div className="mt-5 rounded-lg border border-line bg-paper/60 p-4 text-[13.5px]">
           <div className="text-[12px] font-medium text-ink-3">
-            {r.trigger === 'webhook' ? (inputs.length === 1 ? 'The event that woke it' : `The ${inputs.length} events that woke it`) : r.trigger === 'slack' ? 'Where it was asked, and the conversation around it' : 'What the flow passed'}
+            {r.trigger === 'webhook' ? (inputs.length === 1 ? 'The event that woke it' : `The ${inputs.length} events that woke it`) : r.trigger === 'watch' ? (inputs.length === 1 ? 'The Slack message that woke it' : `The ${inputs.length} Slack messages that woke it`) : r.trigger === 'slack' ? 'Where it was asked, and the conversation around it' : 'What the flow passed'}
           </div>
           {inputs.map((text, i) => (
             <pre key={i} className="mt-2 max-h-64 overflow-auto rounded-md bg-sheet p-3 font-mono text-[12px] whitespace-pre-wrap text-ink-2">

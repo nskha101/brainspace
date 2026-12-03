@@ -1,7 +1,7 @@
 import { Link, createFileRoute, useRouter } from '@tanstack/react-router'
 import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
-import { AlertTriangle, AtSign, BookOpen, Bot, CalendarClock, ChevronRight, Copy, Database, FileText, KeyRound, Lock, MoreHorizontal, Pause, Pencil, Play, Plug, ShieldCheck, Sparkles, SquareTerminal, Trash2, Users, Webhook, Workflow, Wrench } from 'lucide-react'
+import { AlertTriangle, AtSign, BookOpen, Bot, CalendarClock, ChevronRight, Copy, Database, Eye, FileText, KeyRound, Lock, MoreHorizontal, Pause, Pencil, Play, Plug, ShieldCheck, Sparkles, SquareTerminal, Trash2, Users, Webhook, Workflow, Wrench } from 'lucide-react'
 import { botDeleteFn, botFn, botRunFn, botUpdateFn } from '../lib/api'
 import { Badge, Button, CopyField, Field, Input, ItemIcon, Menu, MenuItem, Modal, Textarea } from '../components/ui'
 import { RunStatus, duration, when } from '../components/FlowForms'
@@ -212,6 +212,104 @@ function ToolsSection({ b }: { b: BotData }) {
 function sharedNames(b: BotData) {
   const people = [{ userId: b.ownerId, name: b.owner }, ...(b.sharedWith ?? [])]
   return namesList(people, b.viewerId)
+}
+
+const watchedChannel = (w: NonNullable<BotData['slackWatch']>) => (w.name ? `#${w.name}` : w.channel)
+
+/** The Slack channel the bot watches: a message there wakes it, whoever posted it. */
+function WatchCard({ b }: { b: BotData }) {
+  const router = useRouter()
+  const w = b.slackWatch
+  const [open, setOpen] = useState(false)
+  const [channel, setChannel] = useState('')
+  const [phrases, setPhrases] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  const save = async (slackWatch: { channel: string; contains: string[] } | null) => {
+    setBusy(true)
+    try {
+      await botUpdateFn({ data: { id: b.id, input: { slackWatch } } })
+      toast.success(slackWatch ? 'Watching the channel' : 'Stopped watching')
+      setOpen(false)
+      await router.invalidate()
+    } catch (e) {
+      toast.error(errMessage(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="rounded-lg border border-line p-4">
+      <h2 className="flex items-center gap-1.5 text-[13px] font-semibold">
+        <Eye className="size-4 text-ink-3" /> Slack channel watch
+      </h2>
+      {w ? (
+        <>
+          <p className="mt-1.5 text-[13px] text-ink-2">
+            On. A new message in <span className="font-medium text-ink">{watchedChannel(w)}</span>
+            {w.contains.length ? (
+              <>
+                {' '}
+                that has {w.contains.map((p, i) => (
+                  <span key={p}>
+                    {i > 0 && ' and '}
+                    <code className="rounded bg-paper px-1 py-0.5 text-[12px] text-ink">{p}</code>
+                  </span>
+                ))}
+              </>
+            ) : null}{' '}
+            wakes the bot, whoever posted it, another app included.
+          </p>
+          <p className="mt-2 text-[12.5px] text-ink-3">
+            Replies in threads, edits and what the Brainspace app posts don't wake it. Messages that land during a run wait for the next one.
+            {w.private && b.visibility === 'team' ? ` The channel is private, so runs it starts can only be opened by ${b.mine ? 'you' : b.owner}.` : ''}
+          </p>
+        </>
+      ) : (
+        <p className="mt-1.5 text-[13px] text-ink-2">Off. Turn it on to wake the bot when a message is posted in a Slack channel, like an alert from another app.</p>
+      )}
+      {b.canEdit && (
+        <div className="mt-3 flex flex-wrap gap-2">
+          <Button
+            size="sm"
+            onClick={() => {
+              setChannel(w ? watchedChannel(w) : '')
+              setPhrases(w ? w.contains.join('\n') : '')
+              setOpen(true)
+            }}
+          >
+            {w ? 'Change' : 'Watch a channel'}
+          </Button>
+          {w && (
+            <Button size="sm" loading={busy && !open} onClick={() => confirm(`Stop watching ${watchedChannel(w)}?`) && save(null)}>
+              Stop watching
+            </Button>
+          )}
+        </div>
+      )}
+      <Modal
+        open={open}
+        onClose={() => setOpen(false)}
+        title={`Wake ${b.name} on Slack messages`}
+        footer={
+          <>
+            <Button onClick={() => setOpen(false)}>Cancel</Button>
+            <Button variant="primary" loading={busy} disabled={!channel.trim()} onClick={() => save({ channel: channel.trim(), contains: phrases.split('\n').map((p) => p.trim()).filter(Boolean) })}>
+              {w ? 'Save' : 'Watch'}
+            </Button>
+          </>
+        }
+      >
+        <Field label="Channel" hint="Its name or ID. The Brainspace app has to be in it: it joins a public channel by itself, and a private one needs /invite @Brainspace first. You have to be in a private channel yourself.">
+          <Input value={channel} onChange={(e) => setChannel(e.target.value)} placeholder="#alerts" />
+        </Field>
+        <Field label="Only messages that contain" hint="One phrase per line, up to five. A message has to have all of them, ignoring case. Leave empty to wake on every message.">
+          <Textarea value={phrases} onChange={(e) => setPhrases(e.target.value)} rows={3} placeholder={'Charge Failed'} />
+        </Field>
+      </Modal>
+    </div>
+  )
 }
 
 /** Whether people can ask the bot things in Slack, and its @handle there. */
@@ -453,11 +551,16 @@ function BotPage() {
           <p className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[14px] text-ink-2">
             <span className="inline-flex items-center gap-1.5">
               <CalendarClock className="size-4 text-ink-3" />
-              {general ? 'Runs when someone asks' : (b.schedule ?? (b.webhook || b.slackInfo.enabled ? 'No schedule' : b.flows.length ? `Runs in ${b.flows.map((f) => f.name).join(', ')}` : 'Runs when asked'))}
+              {general ? 'Runs when someone asks' : (b.schedule ?? (b.webhook || b.slackWatch || b.slackInfo.enabled ? 'No schedule' : b.flows.length ? `Runs in ${b.flows.map((f) => f.name).join(', ')}` : 'Runs when asked'))}
             </span>
             {b.webhook && (
               <span className="inline-flex items-center gap-1.5 text-ink-3">
                 <Webhook className="size-3.5" /> Wakes on its webhook
+              </span>
+            )}
+            {b.slackWatch && (
+              <span className="inline-flex items-center gap-1.5 text-ink-3">
+                <Eye className="size-3.5" /> Watches {watchedChannel(b.slackWatch)} in Slack
               </span>
             )}
             {b.slackInfo.enabled && (
@@ -622,6 +725,7 @@ function BotPage() {
             )}
           </div>}
           <SlackCard b={b} />
+          {!general && <WatchCard b={b} />}
           {b.flows.length > 0 && (
             <div className="rounded-lg border border-line p-4">
               <h2 className="flex items-center gap-1.5 text-[13px] font-semibold">

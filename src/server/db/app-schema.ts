@@ -643,6 +643,12 @@ export const flowSecret = sqliteTable(
 
 /** Paths a bot may read and change. Paths are as people write them: /team/..., /me/... */
 export type BotPaths = { read: string[]; write: string[] }
+
+/**
+ * A Slack channel a bot watches. A new message there that has every phrase in
+ * `contains` starts a run, whoever posted it, another app included.
+ */
+export type SlackWatch = { connectionId: string; channel: string; name: string | null; private: boolean; contains: string[] }
 /** owner_id of a workspace bot, which no person owns. */
 export const WORKSPACE_BOT_OWNER = 'workspace'
 export type BotRunStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled'
@@ -705,6 +711,9 @@ export const bot = sqliteTable(
     /** The Slack user group that is the bot's handle (@handle), kept when Slack is turned off so it can come back. */
     slackGroupId: text('slack_group_id'),
     slackHandle: text('slack_handle'),
+    /** The Slack channel it watches for messages, if any, and that channel's Slack workspace, which is how an event finds its watchers. */
+    slackWatch: text('slack_watch', { mode: 'json' }).$type<SlackWatch | null>(),
+    slackWatchTeamId: text('slack_watch_team_id'),
     nextRunAt: integer('next_run_at', { mode: 'timestamp_ms' }),
     lastRunId: text('last_run_id'),
     lastRunAt: integer('last_run_at', { mode: 'timestamp_ms' }),
@@ -712,7 +721,7 @@ export const bot = sqliteTable(
     createdAt: ts('created_at'),
     updatedAt: ts('updated_at'),
   },
-  (t) => [uniqueIndex('bot_ws_owner_name').on(t.workspaceId, t.ownerId, t.name), index('bot_ws').on(t.workspaceId), index('bot_webhook').on(t.webhookTokenHash), index('bot_slack').on(t.slackTeamId)],
+  (t) => [uniqueIndex('bot_ws_owner_name').on(t.workspaceId, t.ownerId, t.name), index('bot_ws').on(t.workspaceId), index('bot_webhook').on(t.webhookTokenHash), index('bot_slack').on(t.slackTeamId), index('bot_slack_watch').on(t.slackWatchTeamId)],
 )
 
 export const botRun = sqliteTable(
@@ -724,8 +733,9 @@ export const botRun = sqliteTable(
       .references(() => bot.id, { onDelete: 'cascade' }),
     workspaceId: text('workspace_id').notNull(),
     status: text('status').$type<BotRunStatus>().notNull(),
-    trigger: text('trigger').$type<'schedule' | 'manual' | 'webhook' | 'flow' | 'slack'>().notNull(),
-    /** Who started a manual run, or asked the bot in Slack. Scheduled and webhook runs have none. A run of the workspace bot acts as this person. */
+    /** slack: someone asked it there. watch: a message landed in the Slack channel it watches. */
+    trigger: text('trigger').$type<'schedule' | 'manual' | 'webhook' | 'flow' | 'slack' | 'watch'>().notNull(),
+    /** Who started a manual run, or asked the bot in Slack. A run from a watched channel has the bot's owner. Scheduled and webhook runs have none. A run of the workspace bot acts as this person. */
     startedBy: text('started_by'),
     /** An extra request for this one run, on top of the bot's instructions. */
     prompt: text('prompt'),
