@@ -8,8 +8,9 @@ import { MAX_COPY_BYTES, WORKSPACE } from './shell'
  * and its subagents, and is destroyed when the run ends, so nothing one run leaves
  * behind reaches another. What a run wants to keep, it copies into the brain.
  *
- * The container has the open internet and nothing of Brainspace in it: no
- * credentials, no bindings, no mounted storage. Files cross only through put and
+ * The container has nothing of Brainspace in it: no credentials, no bindings, no
+ * mounted storage. It has the open internet unless the bot's owner turned that off
+ * (`shellInternet`), and then nothing in it can reach any network. Files cross only through put and
  * get, which the bot's own path checks guard (src/server/bots/shell.ts).
  */
 
@@ -94,13 +95,13 @@ export class BotSandbox extends DurableObject<Env> {
     if (container?.running) void ctx.blockConcurrencyWhile(() => container.setInactivityTimeout(INACTIVITY_MS).catch(() => {}))
   }
 
-  private async box() {
+  private async box(internet: boolean) {
     const container = this.ctx.container
     if (!container) throw new Error('This workspace has no sandbox to run commands in.')
     if (this.stopped) throw new Error('This run has ended, and its sandbox with it.')
     if (!container.running) {
-      // The sandbox is for fetching and installing things, so it has the internet. It holds no credentials.
-      container.start({ image: container.images.shell, enableInternet: true, instance: 'standard-1' })
+      // Whoever starts the container decides its network for the run. It holds no credentials either way.
+      container.start({ image: container.images.shell, enableInternet: internet, instance: 'standard-1' })
       await container.setInactivityTimeout(INACTIVITY_MS)
     }
     this.files ??= new Files(container)
@@ -108,9 +109,9 @@ export class BotSandbox extends DurableObject<Env> {
   }
 
   /** Run one command through bash, in /workspace unless cwd says otherwise. Never throws for a command that failed. */
-  async run(command: string, opts: { timeoutSeconds: number; cwd?: string }): Promise<ShellResult> {
+  async run(command: string, opts: { timeoutSeconds: number; cwd?: string; internet: boolean }): Promise<ShellResult> {
     const started = Date.now()
-    const { container } = await this.box()
+    const { container } = await this.box(opts.internet)
     const seconds = Math.max(1, Math.floor(opts.timeoutSeconds))
     // timeout puts the command in its own process group and signals the whole group, so what bash started stops too.
     const process = await container.exec(['timeout', '--signal=TERM', '--kill-after=5', String(seconds), 'bash', '-lc', command], { cwd: opts.cwd || WORKSPACE, env: ENV })
@@ -137,9 +138,9 @@ export class BotSandbox extends DurableObject<Env> {
   }
 
   /** Write a file, making the folders above it. */
-  async put(path: string, data: ArrayBuffer): Promise<{ ok: true; path: string } | { ok: false; error: string }> {
+  async put(path: string, data: ArrayBuffer, internet: boolean): Promise<{ ok: true; path: string } | { ok: false; error: string }> {
     try {
-      const { files } = await this.box()
+      const { files } = await this.box(internet)
       const full = path.startsWith('/') ? path : `${WORKSPACE}/${path}`
       const dir = full.slice(0, full.lastIndexOf('/')) || '/'
       await files.mkdir(dir, { recursive: true })
@@ -151,9 +152,9 @@ export class BotSandbox extends DurableObject<Env> {
   }
 
   /** Read one file's bytes. */
-  async get(path: string): Promise<ShellFile> {
+  async get(path: string, internet: boolean): Promise<ShellFile> {
     try {
-      const { files } = await this.box()
+      const { files } = await this.box(internet)
       const stat = await files.stat(path, { cwd: WORKSPACE })
       if (stat.type === 'directory') return { ok: false, error: `${path} is a folder. Copy files one at a time, or zip the folder first and copy the zip.` }
       if (stat.type !== 'file') return { ok: false, error: `${path} is not a regular file.` }

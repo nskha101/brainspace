@@ -170,7 +170,7 @@ export async function botActor(b: BotRow, askerId?: string | null): Promise<Acto
 export function scopeOf(b: BotRow): BotScope {
   // A bot with a shell can always change its own working folder, whatever else it was limited to.
   const paths = b.shell && b.workDir ? { read: b.paths.read, write: [...new Set([...b.paths.write, b.workDir])] } : b.paths
-  return { team: b.visibility === 'team', paths, tools: b.tools, connections: b.connections ?? [], builder: isWorkspaceBot(b), botId: b.id, shell: b.shell }
+  return { team: b.visibility === 'team', paths, tools: b.tools, connections: b.connections ?? [], builder: isWorkspaceBot(b), botId: b.id, shell: b.shell, shellInternet: b.shellInternet }
 }
 
 /**
@@ -251,6 +251,8 @@ export type BotInput = {
   paths?: { read?: string[]; write?: string[] } | null
   /** Whether its runs get a Linux sandbox to run commands in. A new bot has one unless this is false. */
   shell?: boolean
+  /** Whether that sandbox can reach the internet. It can unless this is false. */
+  shellInternet?: boolean
   enabled?: boolean
   /** true makes a new webhook URL (replacing any old one), false removes it. */
   webhook?: boolean
@@ -402,6 +404,8 @@ function botInfo(actor: Actor, b: BotRow, people: Map<string, string>) {
     webhook: !!b.webhookTokenHash,
     /** Its runs have a Linux sandbox to run commands in. */
     shell: b.shell,
+    /** That sandbox can reach the internet. False: commands work only with what is installed and the files the bot copies in. */
+    shellInternet: b.shellInternet,
     slack: b.slackEnabled ? { handle: b.slackHandle } : null,
     nextRunAt: b.enabled && b.nextRunAt ? b.nextRunAt.getTime() : null,
     lastRun: b.lastRunId ? { id: b.lastRunId, status: b.lastStatus, at: b.lastRunAt?.getTime() ?? null } : null,
@@ -596,6 +600,7 @@ export async function createBot(actor: Actor, input: BotInput) {
     paths: cleanPaths(actor, visibility, input.paths),
     // On unless the person making it says no.
     shell: input.shell !== false,
+    shellInternet: input.shellInternet !== false,
     enabled: input.enabled !== false,
   } satisfies typeof bot.$inferInsert
 
@@ -655,6 +660,7 @@ export async function updateBot(actor: Actor, ref: string, input: BotInput) {
     set.timezone = timezone
   }
   if (input.shell !== undefined) set.shell = input.shell
+  if (input.shellInternet !== undefined) set.shellInternet = input.shellInternet
   if (visibility !== b.visibility) {
     set.visibility = visibility
     // Its working folder is in the space it works in, so it gets a new one there on its next run.

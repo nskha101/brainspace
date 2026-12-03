@@ -25,7 +25,7 @@ export const SHELL_TOOLS: ToolSpec[] = [
   {
     name: 'shell',
     description:
-      'Run a command in your Linux sandbox and get its output and exit code. It runs through bash in /workspace, as root, with the open internet: Debian with Python 3 (pandas, requests, openpyxl, beautifulsoup4, matplotlib, pypdf), Node.js, git, curl, jq, ripgrep, sqlite3, zip and pdftotext, and you can install more with pip, npm or apt-get. Files and installs last until this run ends, then the sandbox is thrown away. Use it for what your other tools can\'t do: crunching a CSV, converting a file, running a script, cloning a repo, calling a command-line tool. Long output comes back with the middle left out, so send big results to a file and look at the part you need. Nothing in the sandbox holds a credential, and it can\'t see the brain: bring files in with shell_put and take results out with shell_save.',
+      'Run a command in your Linux sandbox and get its output and exit code. It runs through bash in /workspace, as root, with the open internet: Debian with Python 3 (pandas, requests, openpyxl, beautifulsoup4, lxml, matplotlib, pypdf), Node.js, git, curl, jq, ripgrep, sqlite3, zip and pdftotext, and you can install more with pip, npm or apt-get. Files and installs last until this run ends, then the sandbox is thrown away. Use it for what your other tools can\'t do: crunching a CSV, converting a file, running a script, cloning a repo, calling a command-line tool. Long output comes back with the middle left out, so send big results to a file and look at the part you need. Nothing in the sandbox holds a credential, and it can\'t see the brain: bring files in with shell_put and take results out with shell_save.',
     parameters: {
       type: 'object',
       properties: {
@@ -68,6 +68,12 @@ export const SHELL_TOOLS: ToolSpec[] = [
 
 export const SHELL_TOOL_NAMES = SHELL_TOOLS.map((t) => t.name)
 
+const OFFLINE_SHELL =
+  'Run a command in your Linux sandbox and get its output and exit code. It runs through bash in /workspace, as root, with no network at all: Debian with Python 3 (pandas, requests, openpyxl, beautifulsoup4, lxml, matplotlib, pypdf), Node.js, git, jq, ripgrep, sqlite3, zip and pdftotext. Nothing can be downloaded or installed, so pip install, npm install, apt-get, curl and git clone all fail: work with what is there and the files you bring in. Files last until this run ends, then the sandbox is thrown away. Use it for what your other tools can\'t do: crunching a CSV, converting a file, running a script. Long output comes back with the middle left out, so send big results to a file and look at the part you need. Nothing in the sandbox holds a credential, and it can\'t see the brain: bring files in with shell_put and take results out with shell_save.'
+
+/** The shell tools as a bot sees them. A sandbox without the internet says so, so the bot doesn't try to fetch or install. */
+export const shellTools = (internet: boolean): ToolSpec[] => (internet ? SHELL_TOOLS : SHELL_TOOLS.map((t) => (t.name === 'shell' ? { ...t, description: OFFLINE_SHELL } : t)))
+
 const sandboxFor = (runId: string) => getEnv().SANDBOX.getByName(runId)
 
 /** Throw the run's sandbox away. Safe to call for a run that never used it. */
@@ -82,7 +88,7 @@ const baseName = (p: string) => p.replace(/\/+$/, '').split('/').pop() ?? ''
  * Run one shell tool. `check` is the bot's own path check: it returns the path as
  * the brain writes it, or throws when the bot may not read or change it.
  */
-export async function callShellTool(actor: Actor, runId: string | undefined, name: string, args: Record<string, unknown>, check: (path: unknown, write: boolean) => string): Promise<unknown> {
+export async function callShellTool(actor: Actor, runId: string | undefined, name: string, args: Record<string, unknown>, check: (path: unknown, write: boolean) => string, internet = true): Promise<unknown> {
   if (!runId) throw new AppError('invalid', 'The sandbox only exists inside a run.')
   const box = sandboxFor(runId)
 
@@ -91,7 +97,7 @@ export async function callShellTool(actor: Actor, runId: string | undefined, nam
     if (!command) throw invalid('Pass the command to run.')
     const asked = Number(args.timeoutSeconds)
     const timeoutSeconds = Number.isFinite(asked) && asked > 0 ? Math.min(Math.floor(asked), MAX_TIMEOUT_S) : DEFAULT_TIMEOUT_S
-    const r = await box.run(command, { timeoutSeconds, cwd: str(args.cwd) || undefined })
+    const r = await box.run(command, { timeoutSeconds, cwd: str(args.cwd) || undefined, internet })
     const status = r.timedOut
       ? `Stopped after ${timeoutSeconds} seconds, before it finished. Pass a longer timeoutSeconds (up to ${MAX_TIMEOUT_S}), or split the work.`
       : `exit code ${r.exitCode ?? 'unknown'}`
@@ -106,7 +112,7 @@ export async function callShellTool(actor: Actor, runId: string | undefined, nam
     }
     let to = str(args.to).trim() || file.name
     if (to.endsWith('/')) to += file.name
-    const r = await box.put(to, file.data)
+    const r = await box.put(to, file.data, internet)
     if (!r.ok) throw invalid(`Could not write ${to} in the sandbox: ${r.error}`)
     return { copied: from, to: r.path, bytes: file.data.byteLength }
   }
@@ -117,7 +123,7 @@ export async function callShellTool(actor: Actor, runId: string | undefined, nam
     let dest = str(args.to).trim()
     if (dest.endsWith('/')) dest += baseName(from)
     const to = check(dest, true)
-    const r = await box.get(from)
+    const r = await box.get(from, internet)
     if (!r.ok) throw invalid(`Could not read ${from} in the sandbox: ${r.error}`, 'Check the path with the shell tool (ls -la).')
     const saved = await files.upload(actor, to, r.data, { message: str(args.message) || `Saved from the sandbox (${baseName(from)})` })
     return { saved: saved.node.path, kind: saved.node.kind, version: saved.node.version, bytes: r.data.byteLength, link: spaceLink(saved.node.path, actor.workspaceId) }

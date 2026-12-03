@@ -208,7 +208,9 @@ function shellNote(b: BotRow) {
   if (!b.shell) return []
   return [
     [
-      'You have a Linux sandbox for this run (the shell tool). It starts empty and is thrown away when the run ends, so nothing you install or write there is on your next run.',
+      b.shellInternet
+        ? 'You have a Linux sandbox for this run (the shell tool). It starts empty and is thrown away when the run ends, so nothing you install or write there is on your next run.'
+        : 'You have a Linux sandbox for this run (the shell tool). It has no network, so it can\'t download or install anything: use what is already in it and the files you bring in. It starts empty and is thrown away when the run ends.',
       b.workDir
         ? `Your working folder in the brain is ${b.workDir}, and you can always change it. Keep scripts, data and anything a later run needs there: shell_save copies a file out of the sandbox, shell_put brings one back in.`
         : 'Copy anything worth keeping into the brain with shell_save, and bring files into the sandbox with shell_put.',

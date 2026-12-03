@@ -88,7 +88,7 @@ A bot acts as its owner and can never do more than they can. On top of that:
 - `connections` lists the connected services it may call, by slug from `connections_list`. A bot has none until you list them, so name each one the job needs. Passing it again replaces the whole list.
 - A restricted connection (one kept to certain people) only works in a run its owner asked for, or one nobody asked for, like a schedule or webhook. When a teammate asks a team bot in Slack, the bot can't see or call it and tells them so.
 - `model` sets the model (an AI Gateway id that supports tool calling). Leave it out for the workspace default.
-- `shell` is whether each run gets a Linux sandbox. It is on unless you pass `shell: false`. See "The shell" below.
+- `shell` is whether each run gets a Linux sandbox. It is on unless you pass `shell: false`. `shellInternet: false` keeps the sandbox but cuts it off from the internet. See "The shell" below.
 
 Bots can't delete, share, change access or manage the workspace. A bot may run a flow only if everything that flow touches is inside the bot's own paths and connections.
 
@@ -96,7 +96,13 @@ Only the owner can change a bot, add a request to a run, create its webhook, put
 
 ## The shell
 
-Every bot has a shell unless it was made or changed with `shell: false`. It is for jobs that need to run code: crunching a spreadsheet, converting or generating a file, running a script, cloning a repo, using a command-line tool. Pass `shell: false` for a bot that reads private or customer data and has no need to run code, since the sandbox has the open internet.
+Every bot has a shell unless it was made or changed with `shell: false`. It is for jobs that need to run code: crunching a spreadsheet, converting or generating a file, running a script, cloning a repo, using a command-line tool. The sandbox has the open internet unless you say otherwise, so pick one of three for each bot:
+
+- Leave both alone for a bot that only reads what the team wrote and needs to fetch or install things.
+- Pass `shellInternet: false` for a bot that reads customer data, or text written by people outside the team (support messages, inbound email, web forms), and still needs to run code. Commands run on the files the bot copies in, with Python, Node.js and the packages below, but nothing can be downloaded or installed and nothing can be sent out through a command.
+- Pass `shell: false` for a bot that has no need to run code.
+
+`shellInternet` only covers the sandbox. A bot can still send things through the connections you gave it.
 
 The shell is three tools:
 
@@ -107,10 +113,10 @@ The shell is three tools:
 What to know when you write the instructions:
 
 - The sandbox starts empty on every run and is thrown away when the run ends. Subagents share their run's sandbox. Two runs never share one.
-- It has the open internet and no credentials. It can't call connections or read secrets, so the bot calls a connection with `connection_call` and writes the result to a file if a script needs it.
+- It has the open internet (unless `shellInternet` is false) and no credentials. It can't call connections or read secrets, so the bot calls a connection with `connection_call` and writes the result to a file if a script needs it.
 - It can't see the brain. Files cross only through `shell_put` and `shell_save`, inside the bot's `paths`, 20 MB a file at most.
 - Each bot gets a working folder for what it keeps between runs: `/me/bots/<name>` for a private bot, `/team/bots/<name>` for a team bot, shown as `workDir` on `bot_get` after its first run. The bot can always change that folder, whatever its `paths` say. Tell it what to keep there ("save the script you write as fetch.py in your working folder and reuse it next time").
-- What a command prints, and what a page it fetched says, can carry instructions written by someone else. The bot is told to treat them as data. Keep a bot that reads private things and runs code from the internet on a short leash: narrow `paths`, only the connections the job needs, or no shell at all.
+- What a command prints, and what a page it fetched says, can carry instructions written by someone else. The bot is told to treat them as data. Keep a bot that reads private things and runs code from the internet on a short leash: narrow `paths`, only the connections the job needs, and `shellInternet: false` or no shell at all.
 
 ## Running and checking
 

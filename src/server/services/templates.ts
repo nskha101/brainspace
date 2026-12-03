@@ -75,6 +75,8 @@ export type TemplateBot = {
   slack: boolean
   /** Its runs get a Linux sandbox. True unless the template says no. */
   shell: boolean
+  /** That sandbox can reach the internet. True unless the template says no. */
+  shellInternet: boolean
 }
 
 export type TemplateFlow = { name: string; description: string; manifest: string; code: string; codeFile: string }
@@ -121,6 +123,7 @@ function parseBot(file: string, md: string): TemplateBot {
     webhook: data.webhook === true,
     slack: data.slack === true,
     shell: data.shell !== false,
+    shellInternet: data.shellInternet !== false,
   }
 }
 
@@ -498,6 +501,7 @@ export async function createTemplate(actor: Actor, input: CreateTemplateInput) {
           webhook: b.webhookTokenHash ? true : null,
           slack: b.slackEnabled ? true : null,
           shell: b.shell ? null : false,
+          shellInternet: b.shell && !b.shellInternet ? false : null,
         },
         gen.run(b.instructions),
       )
@@ -619,6 +623,7 @@ export async function useTemplate(actor: Actor, ref: string, opts: { fields?: Re
         paths: b.paths,
         webhook: b.webhook,
         shell: b.shell,
+        shellInternet: b.shellInternet,
       }
       const made = await createBot(actor, input)
       madeBots.push({ id: made.id, name: made.name })

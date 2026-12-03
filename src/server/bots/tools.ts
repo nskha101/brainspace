@@ -10,7 +10,7 @@ import type { ToolImage, ToolSpec } from '../services/ai'
 import { restrictedSlugs } from '../services/connections'
 import { findFlow } from '../services/flows'
 import { TOOLS, type ToolDef } from '../mcp/tools'
-import { SHELL_TOOLS, SHELL_TOOL_NAMES, callShellTool } from './shell'
+import { SHELL_TOOL_NAMES, callShellTool, shellTools } from './shell'
 
 /**
  * What a bot can call. Bots use the same tools agents get over MCP, run as the
@@ -143,6 +143,8 @@ export type BotScope = {
   botId?: string
   /** It has a Linux sandbox to run commands in (src/server/bots/shell.ts). On unless its owner turned it off. */
   shell?: boolean
+  /** That sandbox can reach the internet. Only false turns it off. */
+  shellInternet?: boolean
   /** The run this is for. The sandbox belongs to the run. */
   runId?: string
   /** Someone other than the bot's owner asked for this run. It still acts as the owner, so it stays out of restricted connections. */
@@ -244,7 +246,7 @@ export function toolSpecs(scope: BotScope, opts: { subagent?: boolean } = {}): T
   }
   if (!opts.subagent) out.push(...OWN_TOOLS.filter((t) => names.has(t.name)))
   // Subagents share the run's sandbox.
-  if (scope.shell) out.push(...SHELL_TOOLS)
+  if (scope.shell) out.push(...shellTools(scope.shellInternet !== false))
   return out
 }
 
@@ -278,7 +280,7 @@ export async function callTool(actor: Actor, scope: BotScope, name: string, raw:
   if (scope.shell && SHELL_TOOL_NAMES.includes(name)) {
     const { check } = await pathChecker(actor, scope)
     const args = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {}
-    return { text: text(await callShellTool(actor, scope.runId, name, args, check)), images: [] }
+    return { text: text(await callShellTool(actor, scope.runId, name, args, check, scope.shellInternet !== false)), images: [] }
   }
   const guard = guardsFor(scope)[name]
   const def = byName.get(name)

@@ -689,6 +689,8 @@ export const bot = sqliteTable(
     paths: text('paths', { mode: 'json' }).$type<BotPaths>().notNull(),
     /** Whether its runs get a Linux sandbox to run commands in. Bots are made with it on (createBot), and their owner can turn it off. */
     shell: integer('shell', { mode: 'boolean' }).notNull().default(false),
+    /** Whether that sandbox can reach the internet. Off, its commands work only with what the image holds and the files the bot copies in. */
+    shellInternet: integer('shell_internet', { mode: 'boolean' }).notNull().default(true),
     /** Its working folder in the brain, like /team/bots/deal-hunter: what it keeps between runs. Set the first time a run needs it. */
     workDir: text('work_dir'),
     enabled: integer('enabled', { mode: 'boolean' }).notNull().default(true),

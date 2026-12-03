@@ -27,7 +27,11 @@ const settings = {
   shell: z
     .boolean()
     .optional()
-    .describe('Whether each run gets a Linux sandbox with a shell tool: bash, Python, Node.js, git, curl and the open internet, for jobs that need to run code, crunch a file or use a command-line tool. On by default. The sandbox starts empty on every run and holds no credentials. The bot copies files in and out of the brain with shell_put and shell_save, inside the paths it may touch, and gets a working folder (workDir on bot_get, /me/bots/<name> or /team/bots/<name>) for what it keeps between runs. Pass false for a bot that should never run code or reach the open internet, like one that reads private or customer data and only needs to write docs.'),
+    .describe('Whether each run gets a Linux sandbox with a shell tool: bash, Python, Node.js, git, curl and the open internet, for jobs that need to run code, crunch a file or use a command-line tool. On by default. The sandbox starts empty on every run and holds no credentials. The bot copies files in and out of the brain with shell_put and shell_save, inside the paths it may touch, and gets a working folder (workDir on bot_get, /me/bots/<name> or /team/bots/<name>) for what it keeps between runs. Pass false for a bot that should never run code. For one that reads private or customer data but still needs to run code, keep the shell and pass shellInternet false.'),
+  shellInternet: z
+    .boolean()
+    .optional()
+    .describe('Whether the bot\'s sandbox can reach the internet. On by default. false cuts the sandbox off from every network: commands still run and Python, Node.js and the installed packages still work on files the bot copies in, but nothing can be downloaded or installed (no pip install, npm install, apt-get, curl or git clone), and nothing the bot read can be sent out through a command. Use false for a bot that takes requests or reads text from people outside the team, or that reads customer data. It does not change what the bot may do through its connections.'),
   webhook: z
     .boolean()
     .optional()
@@ -89,7 +93,7 @@ export const BOT_TOOLS: ToolDef[] = [
     name: 'bot_update',
     title: 'Change a bot',
     description:
-      'Change a bot you own: its instructions, schedule, model, tools, connections, paths, shell, name, icon, visibility, who it is shared with or whether it answers in Slack. Pass only what changes. enabled false pauses it and true resumes it (an admin can pause any team bot). Sharing a private bot with the team takes it out of your /me space. Any member can change the workspace\'s own bot (kind "workspace"): its name, icon, description, instructions, model, tools, connections, shell and whether it answers in Slack. Its visibility, schedule, webhook and paths are fixed.',
+      'Change a bot you own: its instructions, schedule, model, tools, connections, paths, shell, shellInternet, name, icon, visibility, who it is shared with or whether it answers in Slack. Pass only what changes. enabled false pauses it and true resumes it (an admin can pause any team bot). Sharing a private bot with the team takes it out of your /me space. Any member can change the workspace\'s own bot (kind "workspace"): its name, icon, description, instructions, model, tools, connections, shell and whether it answers in Slack. Its visibility, schedule, webhook and paths are fixed.',
     schema: z.object({
       bot: botRef,
       name: z.string().max(60).optional(),

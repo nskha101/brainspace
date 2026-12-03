@@ -26,6 +26,7 @@ export type BotData = {
   allTools: string[]
   connections: string[]
   shell?: boolean
+  shellInternet?: boolean
 }
 
 type Sharing = Pick<BotData, 'visibility' | 'sharedWith'>
@@ -144,6 +145,7 @@ export function BotDialog({ open, onClose, bot, defaultModel }: { open: boolean;
   const [tools, setTools] = useState<string[] | null>(null)
   const [connections, setConnections] = useState<string[]>([])
   const [shell, setShell] = useState(true)
+  const [shellInternet, setShellInternet] = useState(true)
   const [usable, setUsable] = useState<{ slug: string; name: string }[] | null>(null)
   const [advanced, setAdvanced] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -168,6 +170,7 @@ export function BotDialog({ open, onClose, bot, defaultModel }: { open: boolean;
     setTools(bot?.tools ?? null)
     setConnections(bot?.connections ?? [])
     setShell(bot?.shell ?? true)
+    setShellInternet(bot?.shellInternet ?? true)
     setAdvanced(false)
   }, [open, bot])
 
@@ -192,7 +195,7 @@ export function BotDialog({ open, onClose, bot, defaultModel }: { open: boolean;
     try {
       if (bot && general) {
         // The workspace's own bot is always shared, unscheduled and in /team, so only these change.
-        await botUpdateFn({ data: { id: bot.id, input: { name, icon, description: description || null, instructions, model: model.trim() || null, tools, connections, shell } } })
+        await botUpdateFn({ data: { id: bot.id, input: { name, icon, description: description || null, instructions, model: model.trim() || null, tools, connections, shell, shellInternet } } })
         toast.success('Saved')
         await router.invalidate()
         onClose()
@@ -212,6 +215,7 @@ export function BotDialog({ open, onClose, bot, defaultModel }: { open: boolean;
         tools,
         connections,
         shell,
+        shellInternet,
         paths,
       }
       if (bot) {
@@ -367,11 +371,32 @@ export function BotDialog({ open, onClose, bot, defaultModel }: { open: boolean;
                 <Textarea rows={3} value={write} onChange={(e) => setWrite(e.target.value)} placeholder="/team/research/digests" className="font-mono text-[12.5px]" />
               </Field>
             </div>}
-            <Field label="Shell" hint="The sandbox starts empty on every run, has the open internet and holds no logins. The bot copies files in and out of the folders it may touch, and keeps what it needs between runs in a working folder of its own.">
-              <label className="flex items-start gap-2 text-[13.5px]">
-                <input type="checkbox" className="mt-0.5 size-3.5 accent-[var(--color-brand)]" checked={shell} onChange={(e) => setShell(e.target.checked)} />
-                <span>Give each run a Linux sandbox to run commands and code in</span>
-              </label>
+            <Field label="Shell" hint="A Linux sandbox each run can use to run commands and code. It starts empty every time and holds no logins. The bot copies files in and out of the folders it may touch, and keeps what it needs between runs in a working folder of its own.">
+              <div className="grid gap-1.5 text-[13.5px]">
+                {(
+                  [
+                    ['internet', 'With the internet', 'It can fetch pages and install packages.'],
+                    ['offline', 'Without the internet', 'It works only on files the bot copies in. Pick this for a bot that reads customer data or text from people outside the team.'],
+                    ['off', 'No shell', 'It never runs commands or code.'],
+                  ] as const
+                ).map(([value, label, note]) => (
+                  <label key={value} className="flex items-start gap-2">
+                    <input
+                      type="radio"
+                      name="bot-shell"
+                      className="mt-1 size-3.5 accent-[var(--color-brand)]"
+                      checked={(shell ? (shellInternet ? 'internet' : 'offline') : 'off') === value}
+                      onChange={() => {
+                        setShell(value !== 'off')
+                        if (value !== 'off') setShellInternet(value === 'internet')
+                      }}
+                    />
+                    <span>
+                      {label} <span className="text-ink-3">{note}</span>
+                    </span>
+                  </label>
+                ))}
+              </div>
             </Field>
             {allTools.length > 0 && (
               <Field label="Tools" hint={tools ? `${tools.length} of ${allTools.length} allowed.` : 'All of them. Untick any it should not have.'}>

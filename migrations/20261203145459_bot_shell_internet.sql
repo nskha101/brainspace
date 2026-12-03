@@ -1,0 +1,1 @@
+ALTER TABLE `bot` ADD `shell_internet` integer DEFAULT true NOT NULL;

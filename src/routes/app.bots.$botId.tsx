@@ -159,7 +159,7 @@ function ToolsSection({ b }: { b: BotData }) {
         <div className="mt-2 flex items-start gap-2 text-[13px]">
           <SquareTerminal className="mt-0.5 size-3.5 shrink-0 text-ink-2" />
           <p className="text-ink-2">
-            Each run gets a Linux sandbox to run commands and code in, with the open internet and none of {whose} logins. It starts empty every time.{' '}
+            Each run gets a Linux sandbox to run commands and code in, {b.shellInternet ? 'with the open internet' : 'cut off from the internet'} and with none of {whose} logins. It starts empty every time.{' '}
             {b.workDir ? (
               <>
                 What the bot keeps between runs is in{' '}
