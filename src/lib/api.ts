@@ -742,6 +742,7 @@ export const flowTriggerSetFn = createServerFn({ method: 'POST' })
       runAsMe?: boolean
       slack?: { messages?: boolean; actions?: string[] }
       verify?: { scheme: 'slack' | 'github' | 'stripe' | 'standard' | 'hmac' | 'header'; secret: string; header?: string } | null
+      oneAtATime?: boolean
     }>,
   )
   .handler(({ data }) =>

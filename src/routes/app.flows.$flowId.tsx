@@ -211,6 +211,7 @@ function FlowPage() {
                   <div className="mt-0.5 text-[12.5px] text-ink-3">
                     Runs as {t.runAs.name}
                     {t.kind === 'webhook' ? ` · ${t.verify ? webhookCheckLabel(t.verify) : 'open to anyone with the URL'}` : ''}
+                    {t.kind === 'webhook' && t.oneAtATime ? ` · one run at a time${t.held ? ', one waiting' : ''}` : ''}
                     {t.kind === 'slack' ? ` · ${[t.slack?.messages && 'their Slack messages', t.slack?.actions?.length && `clicks on ${t.slack.actions.join(', ')}`].filter(Boolean).join(' and ')}` : ''}
                     {t.nextRunAt ? ` · next ${when(t.nextRunAt)}` : ''}
                     {(t.deliver as Destination[]).length ? ` · sends to ${(t.deliver as Destination[]).map(destinationLabel).join(', ')}` : ''}

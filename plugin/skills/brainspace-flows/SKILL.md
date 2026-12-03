@@ -244,7 +244,7 @@ Never put a key in FLOW.md, flow.ts, inputs or a doc. A request that sends a sec
 - `flow_run({ flow, inputs, deliver })` runs it now, as the user.
 - `flow_trigger_set` saves a trigger. It holds inputs and destinations. A new one runs as whoever creates it. Anyone who can edit the flow can update a trigger on it (pass its `id`): it keeps running as the person it already runs as, with their access, and the change goes in the activity log under the editor's name. `runAsMe: true` takes it over instead, so only pass it when the user asks for that:
   - `kind: "schedule"` with `cron` (5 fields) and an IANA `timezone`. "Weekdays at 9am Eastern" is `0 9 * * 1-5` with `America/New_York`. The fastest allowed is every 15 minutes.
-  - `kind: "webhook"` returns a URL, shown once. POSTed JSON becomes the inputs. For a service that posts its own shape (Slack, Stripe, GitHub), declare one input named `body` with `type: json` and the whole payload arrives as `inputs.body`. The URL also answers Slack's events URL check, so it can be a Slack app's event request URL. It also takes a form post with the JSON in a `payload` field, which is how Slack sends button clicks, so it can be the app's interactivity URL too. Set `verify` on it whenever the sender signs its requests (see Checking who calls a webhook below).
+  - `kind: "webhook"` returns a URL, shown once. POSTed JSON becomes the inputs. For a service that posts its own shape (Slack, Stripe, GitHub), declare one input named `body` with `type: json` and the whole payload arrives as `inputs.body`. The URL also answers Slack's events URL check, so it can be a Slack app's event request URL. It also takes a form post with the JSON in a `payload` field, which is how Slack sends button clicks, so it can be the app's interactivity URL too. Set `verify` on it whenever the sender signs its requests (see Checking who calls a webhook below). For a sender that fires in bursts, set `oneAtATime: true`: requests that come while a run is going wait and start one more run when it ends, with the latest body, so a burst is one or two runs. The flow should then re-read the source each run rather than trust one request's body.
   - `kind: "slack"` runs on the Slack account of the person it runs as (see A person's Slack below). It has no URL and needs no `verify`.
   - `kind: "manual"` saves inputs and destinations as a preset; run it with `flow_trigger_run`.
 - Confirm the schedule, timezone and destinations with the user before saving a trigger.
@@ -295,6 +295,16 @@ await step.do('send', () =>
 - To let a teammate watch or change someone's Slack flow, share the flow and any bot it runs with the same people. A bot shared with named people still reads Slack as its owner in that flow; a bot shared with everyone, or with fewer people than the flow, doesn't.
 - A Slack trigger can only run as someone with a connected account, so `flow_trigger_set` fails with a hint until they connect. A test run takes a sample `body` like any other input.
 - A person's own Slack app posting to a webhook (the older way) still works. Prefer the connected account: there is no app to create and no tokens to paste.
+
+## New Gmail in seconds
+
+Gmail has no plain webhook. It pushes through Google Cloud Pub/Sub: `users.watch` points a mailbox at a Pub/Sub topic, and a push subscription on that topic POSTs to the flow's webhook. The push says only which mailbox changed and its new `historyId`, so the flow still reads Gmail itself.
+
+1. The flow declares a json input named `body` (the push arrives there) and reads Gmail with an OAuth refresh token: `GMAIL_CLIENT_ID`, `GMAIL_CLIENT_SECRET` and `GMAIL_REFRESH_TOKEN` under `uses.secrets`, and `oauth2.googleapis.com` and `gmail.googleapis.com` under `uses.network`. `gmail.readonly` is enough to watch.
+2. Each run lists what is new since the last `historyId` it saved (`GET users/me/history?startHistoryId=...&historyTypes=messageAdded&labelId=INBOX`; a 404 means it is too old, so fall back to a search) and records each message id it handles in a database, so a message is handled once however many pushes mention it.
+3. A webhook trigger with `oneAtATime: true`. Gmail sends up to one push a second, for reads and archives too, not only new mail. Without it, a busy inbox fills the workspace's ten running flows.
+4. The person sets up Google Cloud, in the project that owns the OAuth client: a Pub/Sub topic, publish rights on it for `gmail-api-push@system.gserviceaccount.com`, and a push subscription to the webhook URL.
+5. A watch lasts seven days. Keep a schedule (every 15 minutes, or hourly) that calls `POST users/me/watch` with `{ topicName, labelIds: ["INBOX"], labelFilterBehavior: "INCLUDE" }` once a day and also catches anything a push missed.
 
 ## Checking who calls a webhook
 

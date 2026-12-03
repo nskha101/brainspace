@@ -157,7 +157,7 @@ export const FLOW_TOOLS: ToolDef[] = [
     name: 'flow_trigger_set',
     title: 'Schedule or save a flow',
     description:
-      'Create or update a trigger: a schedule (cron + IANA timezone, at most every 15 minutes), a webhook (set verify to check its sender\'s signature), a Slack trigger (kind "slack": runs on the Slack messages and button clicks of the person it runs as, who must have connected their Slack account, see slack_account), or a saved manual run. A trigger holds input values and destinations. A new one runs as you, with your access. Updating a trigger that runs as a teammate (pass its id) leaves it running as them and logs your change; runAsMe: true takes it over. When a teammate edits a team flow, the next run uses their version and you get an email. Confirm the schedule and destinations with the user first.',
+      'Create or update a trigger: a schedule (cron + IANA timezone, at most every 15 minutes), a webhook (set verify to check its sender\'s signature, and oneAtATime for a sender that fires in bursts), a Slack trigger (kind "slack": runs on the Slack messages and button clicks of the person it runs as, who must have connected their Slack account, see slack_account), or a saved manual run. A trigger holds input values and destinations. A new one runs as you, with your access. Updating a trigger that runs as a teammate (pass its id) leaves it running as them and logs your change; runAsMe: true takes it over. When a teammate edits a team flow, the next run uses their version and you get an email. Confirm the schedule and destinations with the user first.',
     schema: z.object({
       flow: flowRef,
       id: z.string().optional().describe('Trigger id to update. Omit to create.'),
@@ -177,6 +177,12 @@ export const FLOW_TOOLS: ToolDef[] = [
         .optional()
         .describe(
           'Slack triggers only (kind "slack"). The Slack payload arrives as the flow\'s json input named body: an event_callback for a message, a block_actions payload for a click. Slack signed it and Brainspace checked that, so it needs no verify. Default: { messages: true }.',
+        ),
+      oneAtATime: z
+        .boolean()
+        .optional()
+        .describe(
+          'Webhooks only. true: at most one run of this trigger at a time. A request that comes while its run is going gets a 202 with status "held" and starts one more run when that run ends, with the latest held body; others in that time fold into it. Use it for a sender that fires in bursts and whose flow re-reads the source anyway, like Gmail push through Pub/Sub, so a burst is one or two runs instead of dozens. Default false: every request starts its own run.',
         ),
       verify: z
         .object({

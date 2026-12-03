@@ -500,6 +500,10 @@ function triggerInfo(actor: Actor, f: FlowRow, t: TriggerRow, people: Map<string
     verify: t.kind === 'webhook' ? t.verify : null,
     /** Slack triggers: new messages the run-as person can see, and clicks on these buttons. */
     slack: t.kind === 'slack' ? t.slack : null,
+    /** Webhooks: requests while a run is going wait and start one more run after it. */
+    oneAtATime: t.kind === 'webhook' ? t.oneAtATime : false,
+    /** A request is waiting for the current run to end. */
+    held: !!t.held,
     lastRunId: t.lastRunId,
     lastStatus: t.lastStatus,
     lastRunAt: t.lastRunAt?.getTime() ?? null,
@@ -801,6 +805,10 @@ async function startRun(runAs: Actor, f: FlowRow, opts: StartOpts) {
     { bindingName: 'FLOWS' },
   )
   try {
+    // Before the run can start, so a quick run's end (finishRun) finds itself as the trigger's latest.
+    if (opts.trigger) {
+      await db.update(flowTrigger).set({ lastRunId: id, lastStatus: 'queued', lastRunAt: new Date() }).where(eq(flowTrigger.id, opts.trigger.id))
+    }
     await binding.create({
       id,
       params: {
@@ -814,10 +822,8 @@ async function startRun(runAs: Actor, f: FlowRow, opts: StartOpts) {
     })
   } catch (err) {
     await db.update(flowRun).set({ status: 'failed', error: `Couldn't start: ${(err as Error).message}`, finishedAt: new Date() }).where(eq(flowRun.id, id))
+    if (opts.trigger) await db.update(flowTrigger).set({ lastStatus: 'failed' }).where(and(eq(flowTrigger.id, opts.trigger.id), eq(flowTrigger.lastRunId, id)))
     throw new AppError('upstream', `Couldn't start the run: ${(err as Error).message}`)
-  }
-  if (opts.trigger) {
-    await db.update(flowTrigger).set({ lastRunId: id, lastStatus: 'queued', lastRunAt: new Date() }).where(eq(flowTrigger.id, opts.trigger.id))
   }
   // A webhook can fire for every message in a busy channel. Those runs are on the flow's page, not in the activity log.
   if (!opts.test && opts.trigger?.kind !== 'webhook' && opts.trigger?.kind !== 'slack') {
@@ -928,7 +934,15 @@ export async function finishRun(runId: string, status: FlowRunStatus, error?: st
     .update(flowRunStep)
     .set({ status: status === 'succeeded' ? 'done' : 'failed', finishedAt: new Date() })
     .where(and(eq(flowRunStep.runId, runId), inArray(flowRunStep.status, ['sleeping', 'running'])))
-  if (r?.triggerId) await db.update(flowTrigger).set({ lastStatus: status }).where(eq(flowTrigger.id, r.triggerId))
+  // Only the trigger's latest run sets its status: an older one ending late mustn't mark a newer one as done.
+  if (r?.triggerId) await db.update(flowTrigger).set({ lastStatus: status }).where(and(eq(flowTrigger.id, r.triggerId), eq(flowTrigger.lastRunId, r.id)))
+  if (r?.triggerId && !['queued', 'running', 'waiting'].includes(status)) {
+    try {
+      await releaseHeld(r.triggerId)
+    } catch (err) {
+      console.error('[flows] held run failed to start', r.triggerId, err)
+    }
+  }
   if (r) {
     await cancelChildren(r.id, status === 'cancelled' ? 'The flow that started it was cancelled.' : 'The flow that started it finished first.')
     // Loaded here because the bots service imports this file.
@@ -1171,6 +1185,8 @@ export type TriggerInput = {
   verify?: WebhookVerify | null
   /** Slack triggers: what in the run-as person's Slack starts a run. */
   slack?: SlackTriggerOn
+  /** Webhooks: one run at a time. Requests while a run is going start one more run after it, with the latest body. */
+  oneAtATime?: boolean
   /** Editing someone else's trigger: run it as you from now on. Without it, it keeps running as them. */
   runAsMe?: boolean
 }
@@ -1233,6 +1249,8 @@ export async function setTrigger(actor: Actor, input: TriggerInput) {
       })
     }
   }
+  if (input.oneAtATime && kind !== 'webhook') throw invalid('Only a webhook runs one at a time.', 'Leave oneAtATime out for a schedule, a Slack trigger or a saved run.')
+  const oneAtATime = kind === 'webhook' && (input.oneAtATime ?? existing?.oneAtATime ?? false)
   if (input.slack && kind !== 'slack') throw invalid('Only a Slack trigger takes slack.', 'Pass kind: "slack", or leave slack out.')
   let slackOn: SlackTriggerOn | null = null
   if (kind === 'slack') {
@@ -1265,6 +1283,9 @@ export async function setTrigger(actor: Actor, input: TriggerInput) {
     deliver,
     verify,
     slack: slackOn,
+    oneAtATime,
+    // A request held for after the current run is dropped when the trigger stops holding them.
+    ...(oneAtATime ? {} : { held: null }),
     runAsUserId: runAs.userId,
     // Saving your own trigger approves the flow's current scope. Saving someone else's approves nothing for them.
     approvedScope: theirs ? existing!.approvedScope : f.manifest.uses,
@@ -1284,6 +1305,7 @@ export async function setTrigger(actor: Actor, input: TriggerInput) {
         differs(existing.deliver, deliver) && 'destinations',
         differs(existing.verify, verify) && 'signature check',
         differs(existing.slack, slackOn) && 'what it listens for',
+        existing.oneAtATime !== oneAtATime && (oneAtATime ? 'one run at a time' : 'a run for every request'),
         existing.enabled !== enabled && (enabled ? 'resumed' : 'paused'),
         existing.runAsUserId !== runAs.userId && `now runs as ${runAs.userName}`,
       ].filter((x): x is string => !!x)
@@ -1328,6 +1350,10 @@ export async function setTrigger(actor: Actor, input: TriggerInput) {
         : verify
           ? `${describeVerify(verify)}. A request that fails the check gets a 401 and starts nothing.`
           : 'Anyone who has this URL can start a run with any body. If the sender signs its requests (Slack, GitHub, Stripe and most others do), set verify so only real ones get through.',
+    oneAtATimeNote:
+      kind === 'webhook' && oneAtATime
+        ? "One run at a time: a request that comes while this trigger's run is going gets a 202 with status \"held\" and starts one more run when that run ends, with the latest request's body. Others in that time fold into it."
+        : undefined,
   }
 }
 
@@ -1356,7 +1382,14 @@ export async function runTrigger(actor: Actor, triggerId: string) {
   if (!t) throw notFound(`Trigger "${triggerId}"`)
   const f = await findFlow(actor, t.flowId)
   // The person clicking runs it as themselves, with the trigger's inputs and destinations.
-  return startRun(actor, f, { inputs: t.inputs, deliver: t.deliver, trigger: t, startedBy: actor.userId })
+  if (!(t.kind === 'webhook' && t.oneAtATime)) return startRun(actor, f, { inputs: t.inputs, deliver: t.deliver, trigger: t, startedBy: actor.userId })
+  // A trigger that runs one at a time does so for a click too.
+  const runId = `run_${newId()}`
+  if (!(await claimTrigger(t.id, runId))) {
+    throw new AppError('conflict', 'This trigger runs one at a time, and its run is still going.', { hint: 'Wait for it to finish, or cancel it with flow_run_cancel.' })
+  }
+  const r = await startClaimed(t, { who: actor, f, inputs: t.inputs, runId, startedBy: actor.userId, onFail: 'drain' })
+  return { ...r, url: appLink(`/app/flows/runs/${r.runId}`, f.workspaceId) }
 }
 
 /**
@@ -1608,8 +1641,11 @@ export async function handleWebhook(
     const secret = (await resolveSecrets(t.workspaceId, t.runAsUserId, [t.verify.secret], undefined, [])).get(t.verify.secret)
     const problem = secret ? await verifyWebhook(t.verify, secret.value, req.raw, req.headers) : `the secret ${t.verify.secret} isn't saved any more`
     if (problem) {
-      // Shown on the trigger, so whoever set it up can see why nothing ran.
-      await getDb().update(flowTrigger).set({ lastStatus: `refused: ${problem}`, lastRunAt: new Date() }).where(eq(flowTrigger.id, t.id))
+      // Shown on the trigger, so whoever set it up can see why nothing ran. Not over a run that is going: one at a time reads that status.
+      await getDb()
+        .update(flowTrigger)
+        .set({ lastStatus: `refused: ${problem}`, lastRunAt: new Date() })
+        .where(and(eq(flowTrigger.id, t.id), t.oneAtATime ? notBusy() : undefined))
       throw new AppError('unauthorized', `This webhook checks its requests, and this one didn't pass: ${problem}.`)
     }
   }
@@ -1631,8 +1667,125 @@ export async function handleWebhook(
   const declared = f.manifest?.inputs ?? {}
   const whole = declared.body?.type === 'json' && !('inputs' in b) && Object.keys(b).some((k) => !(k in declared))
   const inputs = whole ? { ...t.inputs, body: b } : { ...t.inputs, ...((b.inputs as Record<string, unknown>) ?? b) }
-  const r = await startRun(who, f, { inputs, deliver: t.deliver, trigger: t, startedBy: 'webhook' })
-  return { runId: r.runId, status: r.status }
+  if (!t.oneAtATime) {
+    const r = await startRun(who, f, { inputs, deliver: t.deliver, trigger: t, startedBy: 'webhook' })
+    return { runId: r.runId, status: r.status }
+  }
+  // Checked before it can take the place of a request already waiting.
+  if (f.status !== 'ok' || !f.manifest) throw new AppError('invalid', `Flow "${f.name}" can't run: ${f.error ?? f.status}`)
+  const { inputs: clean, problems } = validateInputs(f.manifest, inputs)
+  if (problems.length) throw invalid(`Inputs: ${problems.join('; ')}.`, `This flow takes: ${Object.keys(f.manifest.inputs).join(', ') || 'no inputs'}.`)
+  const held = clean as Record<string, Json>
+  const runId = `run_${newId()}`
+  if (await claimTrigger(t.id, runId)) return startClaimed(t, { who, f, inputs: held, runId, startedBy: 'webhook', onFail: 'drain' })
+  // A run is going. Keep this request for the run after it; a later one replaces it.
+  const [now] = await getDb().update(flowTrigger).set({ held }).where(eq(flowTrigger.id, t.id)).returning({ runId: flowTrigger.lastRunId })
+  // That run may have ended between the claim and the hold, with nothing left to start this one.
+  const started = await releaseHeld(t.id)
+  return started ?? { runId: now?.runId ?? '', status: 'held' }
+}
+
+// ------------------------------------------------------------------ one run at a time
+
+/** A run that hasn't finished in this long no longer holds its trigger, so a stuck run can't hold it forever. */
+const BUSY_MINUTES = 30
+
+/** The trigger's own run is still queued or going: startRun sets 'queued' and finishRun replaces it. */
+const notBusy = () =>
+  sql`(${flowTrigger.lastStatus} is null or ${flowTrigger.lastStatus} != 'queued' or ${flowTrigger.lastRunAt} is null or ${flowTrigger.lastRunAt} < ${Date.now() - BUSY_MINUTES * 60_000})`
+
+/**
+ * Takes the trigger for a new run when none of its runs is going. One statement,
+ * so two requests at the same moment can't both start one. A request still held
+ * is dropped: the run starting now sees everything it would have.
+ */
+async function claimTrigger(triggerId: string, runId: string) {
+  const rows = await getDb()
+    .update(flowTrigger)
+    .set({ lastRunId: runId, lastStatus: 'queued', lastRunAt: new Date(), held: null })
+    .where(and(eq(flowTrigger.id, triggerId), notBusy()))
+    .returning({ id: flowTrigger.id })
+  return rows.length > 0
+}
+
+type Claimed = {
+  who: Actor
+  f: FlowRow
+  inputs: Record<string, Json>
+  runId: string
+  startedBy: string
+  /**
+   * When the run can't start. drain: a request was answered for this run, so start whatever was held
+   * while it was starting. restore: this run was the held request, so put it back for the next request or run.
+   */
+  onFail: 'drain' | 'restore'
+}
+
+async function startClaimed(t: TriggerRow, c: Claimed) {
+  try {
+    const r = await startRun(c.who, c.f, { inputs: c.inputs, deliver: t.deliver, trigger: t, startedBy: c.startedBy, runId: c.runId })
+    return { runId: r.runId, status: r.status as string }
+  } catch (err) {
+    await claimFailed(t.id, c, err)
+    throw err
+  }
+}
+
+/** A claimed run that never began lets go of the trigger, so it doesn't wait out BUSY_MINUTES behind nothing. */
+async function claimFailed(triggerId: string, c: Pick<Claimed, 'runId' | 'inputs' | 'onFail'>, err: unknown) {
+  const db = getDb()
+  await db
+    .update(flowTrigger)
+    .set({ lastStatus: `error: ${String((err as Error)?.message ?? err).slice(0, 200)}` })
+    .where(and(eq(flowTrigger.id, triggerId), eq(flowTrigger.lastRunId, c.runId), eq(flowTrigger.lastStatus, 'queued')))
+  if (c.onFail === 'restore') {
+    await db.update(flowTrigger).set({ held: c.inputs }).where(and(eq(flowTrigger.id, triggerId), isNull(flowTrigger.held)))
+    return
+  }
+  try {
+    await releaseHeld(triggerId)
+  } catch (e) {
+    console.error('[flows] held run failed to start', triggerId, e)
+  }
+}
+
+/**
+ * Starts the run a one-at-a-time trigger is holding, once none of its runs is
+ * going. Called when a run ends, and by a request that held while one was ending.
+ */
+async function releaseHeld(triggerId: string): Promise<{ runId: string; status: string } | null> {
+  const db = getDb()
+  const [t] = await db.select().from(flowTrigger).where(eq(flowTrigger.id, triggerId))
+  if (!t?.held) return null
+  if (!t.enabled || t.kind !== 'webhook' || !t.oneAtATime) {
+    await db.update(flowTrigger).set({ held: null }).where(eq(flowTrigger.id, t.id))
+    return null
+  }
+  const runId = `run_${newId()}`
+  // Only the caller whose update still finds this held request, with no run going, starts it.
+  const won = await db
+    .update(flowTrigger)
+    .set({ lastRunId: runId, lastStatus: 'queued', lastRunAt: new Date(), held: null })
+    .where(and(eq(flowTrigger.id, t.id), sql`${flowTrigger.held} = ${JSON.stringify(t.held)}`, notBusy()))
+    .returning({ id: flowTrigger.id })
+  if (!won.length) return null
+  const claim = { runId, inputs: t.held, onFail: 'restore' as const }
+  let f: FlowRow
+  let who: Awaited<ReturnType<typeof triggerActor>>
+  try {
+    const [f0] = await db.select().from(flow).where(eq(flow.id, t.flowId))
+    if (!f0) throw notFound('Flow')
+    f = await refreshFlow(f0)
+    who = await triggerActor(t, f)
+  } catch (err) {
+    await claimFailed(t.id, claim, err)
+    throw err
+  }
+  if ('paused' in who) {
+    await pauseTrigger(t, who.paused)
+    return null
+  }
+  return startClaimed(t, { ...claim, who, f, startedBy: 'webhook' })
 }
 
 /**

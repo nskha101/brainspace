@@ -508,6 +508,13 @@ export const flowTrigger = sqliteTable(
     verify: text('verify', { mode: 'json' }).$type<WebhookVerify>(),
     /** Slack triggers only: what in the run-as person's Slack starts a run. */
     slack: text('slack', { mode: 'json' }).$type<SlackTriggerOn>(),
+    /**
+     * Webhooks only: one run at a time. A request that comes while this trigger's
+     * run is going is held in `held` (the latest one wins) and starts one more run
+     * when that run ends. For senders that fire in bursts, like Gmail push.
+     */
+    oneAtATime: integer('one_at_a_time', { mode: 'boolean' }).notNull().default(false),
+    held: text('held', { mode: 'json' }).$type<Record<string, Json>>(),
     lastRunId: text('last_run_id'),
     lastStatus: text('last_status'),
     lastRunAt: integer('last_run_at', { mode: 'timestamp_ms' }),

@@ -415,6 +415,7 @@ export type TriggerData = {
   enabled: boolean
   verify?: WebhookCheck | null
   slack?: { messages?: boolean; actions?: string[] } | null
+  oneAtATime?: boolean
   mine?: boolean
   runAs?: { id: string; name: string }
 }
@@ -459,6 +460,7 @@ export function TriggerDialog({
   const [values, setValues] = useState<Record<string, unknown>>({})
   const [deliver, setDeliver] = useState<Destination[]>([])
   const [check, setCheck] = useState<WebhookCheck | null>(null)
+  const [oneAtATime, setOneAtATime] = useState(false)
   const [slackMessages, setSlackMessages] = useState(true)
   const [slackActions, setSlackActions] = useState('')
   const [takeOver, setTakeOver] = useState(false)
@@ -478,6 +480,7 @@ export function TriggerDialog({
     setValues(trigger?.inputs ?? {})
     setDeliver(trigger?.deliver ?? [])
     setCheck(trigger?.verify ?? null)
+    setOneAtATime(!!trigger?.oneAtATime)
     setSlackMessages(trigger?.slack ? !!trigger.slack.messages : true)
     setSlackActions((trigger?.slack?.actions ?? []).join(', '))
     setTakeOver(false)
@@ -504,6 +507,7 @@ export function TriggerDialog({
           inputs: values,
           deliver: cleanDestinations(deliver),
           verify: kind === 'webhook' ? check : undefined,
+          oneAtATime: kind === 'webhook' ? oneAtATime : undefined,
           slack: kind === 'slack' ? { messages: slackMessages, actions: slackActions.split(',').map((a) => a.trim()).filter(Boolean) } : undefined,
           runAsMe: theirs && takeOver ? true : undefined,
         },
@@ -665,6 +669,15 @@ export function TriggerDialog({
                 </p>
               </div>
             )}
+            <label className="mt-3 flex items-start gap-2 text-[13.5px]">
+              <input type="checkbox" className="mt-1" checked={oneAtATime} onChange={(e) => setOneAtATime(e.target.checked)} />
+              <span>
+                One run at a time
+                <span className="block text-[12px] text-ink-3">
+                  Requests that come while a run is going wait, and start one more run when it ends. For senders that fire in bursts, like Gmail.
+                </span>
+              </span>
+            </label>
           </div>
         )}
         <div>

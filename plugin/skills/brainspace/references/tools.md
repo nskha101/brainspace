@@ -863,7 +863,7 @@ Who: members and admins.
 
 ### `flow_trigger_set`
 
-Create or update a trigger: a schedule (cron + IANA timezone, at most every 15 minutes), a webhook (set verify to check its sender's signature), a Slack trigger (kind "slack": runs on the Slack messages and button clicks of the person it runs as, who must have connected their Slack account, see slack_account), or a saved manual run. A trigger holds input values and destinations. A new one runs as you, with your access. Updating a trigger that runs as a teammate (pass its id) leaves it running as them and logs your change; runAsMe: true takes it over. When a teammate edits a team flow, the next run uses their version and you get an email. Confirm the schedule and destinations with the user first.
+Create or update a trigger: a schedule (cron + IANA timezone, at most every 15 minutes), a webhook (set verify to check its sender's signature, and oneAtATime for a sender that fires in bursts), a Slack trigger (kind "slack": runs on the Slack messages and button clicks of the person it runs as, who must have connected their Slack account, see slack_account), or a saved manual run. A trigger holds input values and destinations. A new one runs as you, with your access. Updating a trigger that runs as a teammate (pass its id) leaves it running as them and logs your change; runAsMe: true takes it over. When a teammate edits a team flow, the next run uses their version and you get an email. Confirm the schedule and destinations with the user first.
 
 Who: members and admins.
 
@@ -880,6 +880,7 @@ Who: members and admins.
 | `enabled` | boolean |  |  |
 | `runAsMe` | boolean |  | Only when updating a trigger that runs as someone else: run it as you from now on, with your access. Leave out to keep it running as them. |
 | `slack` | object |  | Slack triggers only (kind "slack"). The Slack payload arrives as the flow's json input named body: an event_callback for a message, a block_actions payload for a click. Slack signed it and Brainspace checked that, so it needs no verify. Default: { messages: true }. |
+| `oneAtATime` | boolean |  | Webhooks only. true: at most one run of this trigger at a time. A request that comes while its run is going gets a 202 with status "held" and starts one more run when that run ends, with the latest held body; others in that time fold into it. Use it for a sender that fires in bursts and whose flow re-reads the source anyway, like Gmail push through Pub/Sub, so a burst is one or two runs instead of dozens. Default false: every request starts its own run. |
 | `verify` | any |  | Webhooks only: check that each request really comes from the service, using its signing secret. Without it anyone who has the URL can start a run with any body, so set it whenever the sender signs its requests. Save the secret first with hosts: [] (it is never sent anywhere); it is looked up as the person the trigger runs as, so use a team secret for a trigger that runs as a teammate. A request that fails gets a 401, starts nothing, and shows as the trigger's last status. null turns the check off. |
 
 ### `flow_triggers_list`
