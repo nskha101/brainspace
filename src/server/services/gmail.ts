@@ -3,8 +3,8 @@
  * API, with a Google OAuth client the workspace brings (the same kind Google
  * Drive uses). Each person connects their own mailbox, so calls run as them.
  *
- * It reads mail and writes drafts. It never sends: the person sends a draft
- * from Gmail themselves.
+ * It reads mail and writes or rewrites drafts. It never sends: the person sends
+ * a draft from Gmail themselves.
  *
  * Kept free of D1 and Worker imports so it can be exercised with a stub fetch.
  */
@@ -165,6 +165,27 @@ const TOOLS: Omit<CachedTool, 'exposedName'>[] = [
         replyTo: { type: 'string', description: 'A message ID from read_thread to reply to.' },
         replyAll: { type: 'boolean', description: 'With replyTo: also include everyone else on the message. Default false.' },
         signature: { type: 'boolean', description: "Add the person's Gmail signature. Default true." },
+      },
+      required: ['body'],
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+  },
+  {
+    name: 'update_draft',
+    title: 'Rewrite a draft',
+    description:
+      "Replace the text of a draft that is already in this person's Gmail, for example one their email app wrote for them, keeping its thread, recipients and subject unless you pass new ones. Nothing is sent. Use it to fix a draft in place instead of saving a second one next to it.",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        draftId: { type: 'string', description: 'The draftId from read_thread (on messages marked draft), or from create_draft.' },
+        messageId: { type: 'string', description: "The draft's message ID from read_thread, when you don't have its draftId." },
+        body: { type: 'string', description: 'The new message as plain text. It replaces the whole draft body. Leave the signature out.' },
+        to: { type: 'array', items: { type: 'string' }, description: 'New recipients. Leave out to keep the ones on the draft.' },
+        cc: { type: 'array', items: { type: 'string' }, description: 'New Cc. Leave out to keep the ones on the draft.' },
+        bcc: { type: 'array', items: { type: 'string' }, description: 'New Bcc. Leave out to keep the ones on the draft.' },
+        subject: { type: 'string', description: 'New subject. Leave out to keep the one on the draft.' },
+        signature: { type: 'boolean', description: "Add the person's Gmail signature. Default: only when the draft being replaced already ended with it." },
       },
       required: ['body'],
     },
@@ -378,14 +399,29 @@ async function readThread(c: Ctx, a: Obj) {
   const all = (t.messages as Obj[] | undefined) ?? []
   const last = Math.min(Math.max(Math.floor(Number(a.last) || 30), 1), 30)
   const shown = all.slice(-last)
+  // A draft is rewritten by its draft id, which a thread doesn't carry, so look those up.
+  const drafts = shown.some((m) => ((m.labelIds as string[] | undefined) ?? []).includes('DRAFT')) ? await draftIds(c) : new Map<string, string>()
   return {
     threadId: id,
     subject: header(all[0]?.payload, 'Subject'),
     link: threadLink(c, id),
     totalMessages: all.length,
     ...(shown.length < all.length ? { note: `Showing the last ${shown.length} of ${all.length} messages.` } : {}),
-    messages: shown.map(messageSummary),
+    messages: shown.map((m) => ({ ...messageSummary(m), ...(drafts.has(String(m.id)) ? { draftId: drafts.get(String(m.id)) } : {}) })),
   }
+}
+
+/** Message id to draft id, for the mailbox's most recent drafts. */
+async function draftIds(c: Ctx) {
+  const map = new Map<string, string>()
+  let pageToken: string | undefined
+  for (let page = 0; page < 3; page++) {
+    const j = await getJson(c, '/drafts', { maxResults: 100, pageToken })
+    for (const d of (j.drafts as Obj[] | undefined) ?? []) if (d.message?.id) map.set(String(d.message.id), String(d.id))
+    pageToken = j.nextPageToken as string | undefined
+    if (!pageToken) break
+  }
+  return map
 }
 
 async function readAttachment(c: Ctx, a: Obj) {
@@ -608,6 +644,66 @@ async function createDraft(c: Ctx, a: Obj) {
   }
 }
 
+async function updateDraft(c: Ctx, a: Obj) {
+  const body = typeof a.body === 'string' ? a.body : ''
+  if (!body.trim()) throw invalid('Pass body: the new text of the draft.')
+  let draftId = str(a.draftId) ? requiredId(a, 'draftId') : undefined
+  if (!draftId) {
+    if (!str(a.messageId)) throw invalid('Pass draftId or messageId.', 'read_thread gives a draftId on each message marked draft.')
+    const messageId = requiredId(a, 'messageId')
+    draftId = (await draftIds(c)).get(messageId)
+    if (!draftId) {
+      throw new AppError('not_found', "That message isn't one of this mailbox's recent drafts.", {
+        hint: 'Read the thread again: a draft gets a new id each time it is saved. If it was sent or deleted, save a new one with create_draft.',
+      })
+    }
+  }
+  const old = await getJson(c, `/drafts/${draftId}`, { format: 'full' })
+  const p = old.message?.payload as Obj | undefined
+  const labels = (old.message?.labelIds as string[] | undefined) ?? []
+  if (!labels.includes('DRAFT')) throw invalid('That is not a draft any more.', 'It may have been sent. Read the thread again.')
+
+  const keep = (key: string, hdr: string) => (a[key] === undefined || a[key] === null ? addressesIn(header(p, hdr)) : addressList(a[key], key))
+  const to = keep('to', 'To')
+  const cc = keep('cc', 'Cc')
+  const bcc = keep('bcc', 'Bcc')
+  const subject = str(a.subject) ?? header(p, 'Subject') ?? ''
+  if (!subject) throw invalid('The draft has no subject. Pass subject.')
+
+  // Keep the signature the draft had: add it back when the old text ended with it, unless told otherwise.
+  const sig = a.signature === false ? undefined : await primarySignature(c)
+  const flat = (s: string) => s.replace(/\s+/g, ' ').trim().toLowerCase()
+  const had = !!sig && flat(messageContent(p).text).includes(flat(htmlToText(sig)).slice(0, 80))
+  const signatureHtml = sig && (a.signature === true || had) ? sig : undefined
+
+  const raw = base64(new TextEncoder().encode(buildMime({ to, cc, bcc, subject, body, signatureHtml, inReplyTo: header(p, 'In-Reply-To'), references: header(p, 'References') })))
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '')
+  const threadId = old.message?.threadId ? String(old.message.threadId) : undefined
+  const res = await call(c, `${GMAIL_API}/drafts/${draftId}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ message: { raw, ...(threadId ? { threadId } : {}) } }),
+  })
+  const draft = (await res.json()) as Obj
+  const draftThread = String(draft.message?.threadId ?? threadId ?? '')
+  return {
+    ok: true,
+    draftId: draft.id ?? draftId,
+    messageId: draft.message?.id,
+    threadId: draftThread || undefined,
+    to,
+    cc: cc.length ? cc : undefined,
+    bcc: bcc.length ? bcc : undefined,
+    subject,
+    signature: !!signatureHtml,
+    sent: false,
+    link: draftThread ? threadLink(c, draftThread) : undefined,
+    note: 'The draft was rewritten in place. Nothing was sent: the person sends it from Gmail.',
+  }
+}
+
 // A Map, so a tool name like "constructor" can't reach Object.prototype.
 const RUNNERS = new Map<string, (c: Ctx, a: Obj) => Promise<unknown>>([
   ['search_threads', searchThreads],
@@ -615,6 +711,7 @@ const RUNNERS = new Map<string, (c: Ctx, a: Obj) => Promise<unknown>>([
   ['read_attachment', readAttachment],
   ['list_labels', listLabels],
   ['create_draft', createDraft],
+  ['update_draft', updateDraft],
 ])
 
 export async function runGmailTool(deps: GmailDeps, tool: string, args: Obj) {
