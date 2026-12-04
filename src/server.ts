@@ -29,8 +29,12 @@ export default {
   async queue(batch: MessageBatch<ExtractMessage>) {
     await handleExtractBatch(batch)
   },
-  // Every minute: start flow schedules that are due.
+  // Every minute: start flow schedules that are due, and check the mailboxes of Gmail triggers.
   async scheduled(controller: ScheduledController) {
-    await runDueSchedules(new Date(controller.scheduledTime))
+    const now = new Date(controller.scheduledTime)
+    await Promise.all([
+      runDueSchedules(now),
+      import('./server/services/gmail-trigger').then((m) => m.runDueMailboxes(now)).catch((err) => console.error('[gmail] tick failed', err)),
+    ])
   },
 }

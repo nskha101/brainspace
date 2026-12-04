@@ -20,6 +20,7 @@ import {
   type FlowRunStatus,
   type FlowScope,
   type Json,
+  type GmailTriggerOn,
   type SlackTriggerOn,
 } from '../db'
 import { appLink, appUrl, background, getEnv } from '../env'
@@ -461,7 +462,7 @@ export async function getFlow(actor: Actor, ref: string) {
     codeVersion: f.codeVersion,
     manifestVersion: f.manifestVersion,
     diagram: await describeCalls(actor, f, f.diagram ?? []),
-    triggers: triggers.map((t) => triggerInfo(actor, f, t, people)),
+    triggers: await withMailboxes(triggers.map((t) => triggerInfo(actor, f, t, people)), triggers),
     runs: runs.map((r) => runSummary(r, people, parents)),
     canRun: actor.role !== 'viewer' && f.status === 'ok',
     canEdit: actor.role !== 'viewer',
@@ -476,6 +477,17 @@ async function names(ids: string[]) {
   if (!uniq.length) return new Map<string, string>()
   const rows = await getDb().select({ id: user.id, name: user.name }).from(user).where(inArray(user.id, uniq))
   return new Map(rows.map((r) => [r.id, r.name]))
+}
+
+/** A Gmail trigger as shown: its settings, then (from withMailboxes) how its mailbox is doing. */
+type GmailInfo = {
+  label: string
+  promotions: boolean
+  connection?: string | null
+  mailbox?: string | null
+  hears?: string
+  lastCheckAt?: number | null
+  error?: string | null
 }
 
 function triggerInfo(actor: Actor, f: FlowRow, t: TriggerRow, people: Map<string, string>) {
@@ -500,6 +512,8 @@ function triggerInfo(actor: Actor, f: FlowRow, t: TriggerRow, people: Map<string
     verify: t.kind === 'webhook' ? t.verify : null,
     /** Slack triggers: new messages the run-as person can see, and clicks on these buttons. */
     slack: t.kind === 'slack' ? t.slack : null,
+    /** Gmail triggers: the label new email has to carry, and whether Promotions and Social count. */
+    gmail: t.kind === 'gmail' && t.gmail ? ({ label: t.gmail.labelName ?? t.gmail.label, promotions: !!t.gmail.promotions } as GmailInfo) : null,
     /** Webhooks: requests while a run is going wait and start one more run after it. */
     oneAtATime: t.kind === 'webhook' ? t.oneAtATime : false,
     /** A request is waiting for the current run to end. */
@@ -509,6 +523,24 @@ function triggerInfo(actor: Actor, f: FlowRow, t: TriggerRow, people: Map<string
     lastRunAt: t.lastRunAt?.getTime() ?? null,
     mine: t.runAsUserId === actor.userId,
   }
+}
+
+/** Gmail triggers: which mailbox, how soon it hears about new mail, and any problem. The address only for its owner. */
+async function withMailboxes<T extends ReturnType<typeof triggerInfo>>(infos: T[], rows: TriggerRow[]) {
+  if (!rows.some((t) => t.kind === 'gmail')) return infos
+  const { mailboxStatus } = await import('./gmail-trigger')
+  const { connectionLabel } = await import('./connections')
+  return Promise.all(
+    infos.map(async (info, i) => {
+      const t = rows[i]!
+      if (t.kind !== 'gmail' || !info.gmail || !t.gmail) return info
+      const [status, conn] = await Promise.all([mailboxStatus(t), connectionLabel(t.gmail.connectionId)])
+      return {
+        ...info,
+        gmail: { ...info.gmail, connection: conn?.slug ?? null, ...(status ? { ...status, mailbox: info.mine ? status.mailbox : undefined } : { hears: 'starting' }) },
+      }
+    }),
+  )
 }
 
 /** Runs started by another run show the calling flow's name as who started them. */
@@ -521,7 +553,7 @@ async function parentFlows(rows: Pick<RunRow, 'parentRunId'>[]) {
 
 function startedByName(r: RunRow, people: Map<string, string>, parents?: Map<string, string>) {
   if (r.parentRunId) return parents?.get(r.parentRunId) ?? 'Another flow'
-  return people.get(r.startedBy) ?? (r.startedBy === 'schedule' ? 'Schedule' : r.startedBy === 'webhook' ? 'Webhook' : r.startedBy === 'slack' ? 'Slack' : 'Unknown')
+  return people.get(r.startedBy) ?? (r.startedBy === 'schedule' ? 'Schedule' : r.startedBy === 'webhook' ? 'Webhook' : r.startedBy === 'slack' ? 'Slack' : r.startedBy === 'gmail' ? 'Gmail' : 'Unknown')
 }
 
 function runSummary(r: RunRow, people: Map<string, string>, parents?: Map<string, string>) {
@@ -825,8 +857,8 @@ async function startRun(runAs: Actor, f: FlowRow, opts: StartOpts) {
     if (opts.trigger) await db.update(flowTrigger).set({ lastStatus: 'failed' }).where(and(eq(flowTrigger.id, opts.trigger.id), eq(flowTrigger.lastRunId, id)))
     throw new AppError('upstream', `Couldn't start the run: ${(err as Error).message}`)
   }
-  // A webhook can fire for every message in a busy channel. Those runs are on the flow's page, not in the activity log.
-  if (!opts.test && opts.trigger?.kind !== 'webhook' && opts.trigger?.kind !== 'slack') {
+  // A webhook can fire for every message in a busy channel, and a Gmail trigger for every email. Those runs are on the flow's page, not in the activity log.
+  if (!opts.test && opts.trigger?.kind !== 'webhook' && opts.trigger?.kind !== 'slack' && opts.trigger?.kind !== 'gmail') {
     await logActivity(runAs, 'flow_run', {
       spaceId: f.spaceId,
       path: f.folderPath,
@@ -1168,13 +1200,13 @@ export async function listTriggers(actor: Actor, ref: string) {
   const f = await findFlow(actor, ref)
   const rows = await getDb().select().from(flowTrigger).where(eq(flowTrigger.flowId, f.id)).orderBy(flowTrigger.createdAt)
   const people = await names(rows.map((t) => t.runAsUserId))
-  return rows.map((t) => triggerInfo(actor, f, t, people))
+  return withMailboxes(rows.map((t) => triggerInfo(actor, f, t, people)), rows)
 }
 
 export type TriggerInput = {
   flow: string
   id?: string
-  kind?: 'manual' | 'schedule' | 'webhook' | 'slack'
+  kind?: 'manual' | 'schedule' | 'webhook' | 'slack' | 'gmail'
   name?: string
   cron?: string
   timezone?: string
@@ -1187,8 +1219,57 @@ export type TriggerInput = {
   slack?: SlackTriggerOn
   /** Webhooks: one run at a time. Requests while a run is going start one more run after it, with the latest body. */
   oneAtATime?: boolean
+  /** Gmail triggers: which Gmail connection (when there are several), the label new mail has to carry, and whether Promotions and Social count. */
+  gmail?: { connection?: string; label?: string; promotions?: boolean }
   /** Editing someone else's trigger: run it as you from now on. Without it, it keeps running as them. */
   runAsMe?: boolean
+}
+
+/** Labels Gmail keeps for everyone that a trigger can listen on, by the names people use. */
+const GMAIL_SYSTEM_LABELS: Record<string, string> = { inbox: 'INBOX', starred: 'STARRED', important: 'IMPORTANT' }
+
+/** Check a Gmail trigger's settings and settle which mailbox and label it listens on. */
+async function gmailTriggerOn(actor: Actor, runAs: Actor, f: FlowRow, raw: NonNullable<TriggerInput['gmail']>, existing: TriggerRow | undefined): Promise<GmailTriggerOn> {
+  const prev = existing?.kind === 'gmail' ? existing.gmail : null
+  // Whoever can see the flow reads the email in its runs, so only the person whose mailbox it is turns that on or points it at another one.
+  if (runAs.userId !== actor.userId && (!prev || raw.connection !== undefined)) {
+    throw forbidden(`This trigger runs as ${runAs.userName}, and only they can have it start on their email.`, 'Or pass runAsMe: true to run it on your own mailbox.')
+  }
+  const spec = f.manifest!.inputs.email
+  if (!spec || spec.type !== 'json') {
+    throw invalid(`${f.name} needs a json input named email for the email to arrive in.`, 'Add it to the inputs in FLOW.md, e.g. `email: { type: json, description: The new email }`, then save the trigger again.')
+  }
+  if (f.spaceId === TEAM && !(await flowAudience(actor, f))) {
+    throw invalid(
+      `A Gmail trigger can't be on a flow everyone can see.`,
+      `Every run keeps the email that started it, and everyone in the workspace can read the runs of ${f.name}. Share it with only certain people (access_set on ${displayPath(actor, f.spaceId, f.folderPath)}), or keep it in /me/flows.`,
+    )
+  }
+  const { gmailMailboxFor, gmailAccess } = await import('./connections')
+  const box = await gmailMailboxFor(runAs, raw.connection ?? prev?.connectionId)
+  let label = (raw.label ?? prev?.label ?? 'INBOX').trim() || 'INBOX'
+  let labelName: string | undefined
+  if (GMAIL_SYSTEM_LABELS[label.toLowerCase()]) {
+    label = GMAIL_SYSTEM_LABELS[label.toLowerCase()]!
+  } else if (label === prev?.label) {
+    labelName = prev.labelName
+  } else {
+    // One of the person's own labels, by name or id.
+    const access = await gmailAccess(box.conn.id, box.credentialKey)
+    if (!access?.deps) throw invalid(`${box.conn.name} isn't signed in to Gmail.`, `Sign in on the Connections page (${appUrl()}/app/connections).`)
+    const { gmailLabels, gmailFailure } = await import('./gmail')
+    const labels = await gmailLabels(access.deps).catch((err) => {
+      throw gmailFailure(err, `Sign in again on the Connections page (${appUrl()}/app/connections).`)
+    })
+    const found = labels.find((l) => l.type === 'user' && (l.id === label || l.name.toLowerCase() === label.toLowerCase()))
+    if (!found) {
+      const own = labels.filter((l) => l.type === 'user').map((l) => l.name)
+      throw invalid(`There is no Gmail label "${label}" in this mailbox.`, `Use INBOX, STARRED, IMPORTANT${own.length ? ` or one of: ${own.slice(0, 30).join(', ')}` : ''}.`)
+    }
+    label = found.id
+    labelName = found.name
+  }
+  return { connectionId: box.conn.id, label, ...(labelName ? { labelName } : {}), promotions: raw.promotions ?? prev?.promotions ?? false }
 }
 
 /**
@@ -1272,10 +1353,17 @@ export async function setTrigger(actor: Actor, input: TriggerInput) {
       throw invalid(`${theirs ? `${runAs.userName} hasn't` : "You haven't"} connected a Slack account.`, `A Slack trigger runs on the Slack messages and clicks of the person it runs as. ${theirs ? 'They connect' : 'Connect'} it on the Connections page (${appUrl()}/app/connections), or with the slack_account tool.`)
     }
   }
+  if (input.gmail && kind !== 'gmail') throw invalid('Only a Gmail trigger takes gmail.', 'Pass kind: "gmail", or leave gmail out.')
+  let gmailOn: GmailTriggerOn | null = null
+  if (kind === 'gmail') {
+    // Pausing doesn't need the mailbox to work, so a revoked sign-in can't stop someone turning it off.
+    const pausing = (input.enabled ?? existing?.enabled ?? true) === false
+    gmailOn = pausing && existing?.kind === 'gmail' && existing.gmail && !input.gmail ? existing.gmail : await gmailTriggerOn(actor, runAs, f, input.gmail ?? {}, existing)
+  }
   const enabled = input.enabled ?? existing?.enabled ?? true
   const fields = {
     kind,
-    name: input.name?.trim() || existing?.name || (kind === 'schedule' ? describeCron(cron!, tz) : kind === 'webhook' ? 'Webhook' : kind === 'slack' ? 'Slack' : 'Saved run'),
+    name: input.name?.trim() || existing?.name || (kind === 'schedule' ? describeCron(cron!, tz) : kind === 'webhook' ? 'Webhook' : kind === 'slack' ? 'Slack' : kind === 'gmail' ? 'New email' : 'Saved run'),
     cron,
     timezone: kind === 'schedule' ? tz : null,
     nextRunAt: kind === 'schedule' && enabled ? nextRun(cron!, tz) : null,
@@ -1283,6 +1371,7 @@ export async function setTrigger(actor: Actor, input: TriggerInput) {
     deliver,
     verify,
     slack: slackOn,
+    gmail: gmailOn,
     oneAtATime,
     // A request held for after the current run is dropped when the trigger stops holding them.
     ...(oneAtATime ? {} : { held: null }),
@@ -1304,7 +1393,7 @@ export async function setTrigger(actor: Actor, input: TriggerInput) {
         differs(existing.inputs, fields.inputs) && 'inputs',
         differs(existing.deliver, deliver) && 'destinations',
         differs(existing.verify, verify) && 'signature check',
-        differs(existing.slack, slackOn) && 'what it listens for',
+        (differs(existing.slack, slackOn) || differs(existing.gmail, gmailOn)) && 'what it listens for',
         existing.oneAtATime !== oneAtATime && (oneAtATime ? 'one run at a time' : 'a run for every request'),
         existing.enabled !== enabled && (enabled ? 'resumed' : 'paused'),
         existing.runAsUserId !== runAs.userId && `now runs as ${runAs.userName}`,
@@ -1338,9 +1427,27 @@ export async function setTrigger(actor: Actor, input: TriggerInput) {
     audience: await flowAudience(actor, f),
   })
   notify(f, 'flow_trigger')
+  // Start listening to the mailbox now, and stop on the old one if the trigger moved off it.
+  let gmailNote: string | undefined
+  if (existing?.gmail && (existing.gmail.connectionId !== gmailOn?.connectionId || existing.runAsUserId !== row.runAsUserId)) {
+    const { triggerChanged } = await import('./gmail-trigger')
+    await triggerChanged(existing.gmail, existing.runAsUserId).catch((err) => console.error('[flows] gmail mailbox', err))
+  }
+  if (gmailOn) {
+    const { triggerChanged, mailboxStatus } = await import('./gmail-trigger')
+    await triggerChanged(gmailOn, row.runAsUserId).catch((err) => console.error('[flows] gmail mailbox', err))
+    const st = await mailboxStatus(row)
+    gmailNote = !row.enabled
+      ? undefined
+      : st?.error
+        ? `Listening, with a problem: ${st.error}`
+        : `It starts a run for each new email${gmailOn.label === 'INBOX' ? ' in the inbox' : ` labelled ${gmailOn.labelName ?? gmailOn.label}`}, ${st?.hears ?? 'within a minute'}. Mail from before now doesn't count. The email is the flow's email input.`
+  }
   const people = await names([row.runAsUserId])
+  const [info] = await withMailboxes([triggerInfo(actor, f, row, people)], [row])
   return {
-    ...triggerInfo(actor, f, row, people),
+    ...info!,
+    gmailNote,
     webhookUrl: webhookToken ? `${appUrl()}/api/flows/hook/${webhookToken}` : triggerInfo(actor, f, row, people).webhookUrl,
     webhookNote: webhookToken ? 'This URL is shown once. POST JSON inputs to it to start a run.' : undefined,
     runAsNote: theirs ? `It still runs as ${runAs.userName}, with their access. Your change is in the activity log.` : undefined,
@@ -1365,6 +1472,10 @@ export async function removeTrigger(actor: Actor, triggerId: string) {
   if (!f || !(await canSee(actor, f))) throw notFound(`Trigger "${triggerId}"`)
   if (t.runAsUserId !== actor.userId && !atLeast(actor, 'admin')) throw forbidden('Only the person a trigger runs as, or an admin, can remove it.')
   await getDb().delete(flowTrigger).where(eq(flowTrigger.id, t.id))
+  if (t.kind === 'gmail') {
+    const { triggerChanged } = await import('./gmail-trigger')
+    await triggerChanged(t.gmail, t.runAsUserId).catch((err) => console.error('[flows] gmail mailbox', err))
+  }
   await logActivity(actor, 'flow_trigger_remove', {
     spaceId: f.spaceId,
     path: f.folderPath,
@@ -1381,6 +1492,7 @@ export async function runTrigger(actor: Actor, triggerId: string) {
   const [t] = await getDb().select().from(flowTrigger).where(and(eq(flowTrigger.id, triggerId), eq(flowTrigger.workspaceId, actor.workspaceId)))
   if (!t) throw notFound(`Trigger "${triggerId}"`)
   const f = await findFlow(actor, t.flowId)
+  if (t.kind === 'gmail') return runGmailNow(actor, t, f)
   // The person clicking runs it as themselves, with the trigger's inputs and destinations.
   if (!(t.kind === 'webhook' && t.oneAtATime)) return startRun(actor, f, { inputs: t.inputs, deliver: t.deliver, trigger: t, startedBy: actor.userId })
   // A trigger that runs one at a time does so for a click too.
@@ -1816,6 +1928,62 @@ export async function startSlackTrigger(t: TriggerRow, body: Record<string, unkn
   const inputs = f.manifest?.inputs?.body?.type === 'json' ? { ...t.inputs, body } : { ...t.inputs }
   const r = await startRun(who, f, { inputs, deliver: t.deliver, trigger: t, startedBy: 'slack' })
   return { runId: r.runId, status: r.status }
+}
+
+/**
+ * Start a Gmail trigger on one email (gmail-trigger.ts decides which emails
+ * reach which triggers). The email arrives as the flow's json input `email`.
+ * `runId` comes from the trigger and the message, so an email starts a trigger once.
+ */
+export async function startGmailTrigger(triggerId: string, email: Record<string, Json>, runId: string, from: { connectionId: string; runAsUserId: string }) {
+  // As it is now, not as it was when the check began: paused, removed, or pointed at another mailbox since means no run.
+  const [t] = await getDb().select().from(flowTrigger).where(eq(flowTrigger.id, triggerId))
+  if (!t || t.kind !== 'gmail' || !t.enabled || t.gmail?.connectionId !== from.connectionId || t.runAsUserId !== from.runAsUserId) return null
+  const [f0] = await getDb().select().from(flow).where(eq(flow.id, t.flowId))
+  if (!f0) return null
+  const f = await refreshFlow(f0)
+  const who = await triggerActor(t, f)
+  if ('paused' in who) {
+    await pauseTrigger(t, who.paused)
+    return null
+  }
+  // A flow that was opened to everyone since: anyone could read the email in its runs.
+  if (f.spaceId === TEAM && !(await flowAudience(who, f))) {
+    await pauseTrigger(t, `${f.name} is shared with everyone now, and every run keeps the email that started it, so it stopped starting on your email. Share it with only certain people or move it back to your private space, then turn this trigger on again.`)
+    return null
+  }
+  const r = await startRun(who, f, { inputs: { ...t.inputs, email }, deliver: t.deliver, trigger: t, runId, startedBy: 'gmail' })
+  return { runId: r.runId, status: r.status }
+}
+
+/** Turn off a Gmail trigger that can't read its mailbox anymore, and tell the person it runs as. */
+export async function pauseGmailTrigger(t: TriggerRow, reason: string) {
+  // Only if it is still the trigger that was checked: not one handed to someone else since.
+  const [now] = await getDb().select().from(flowTrigger).where(eq(flowTrigger.id, t.id))
+  if (now?.kind === 'gmail' && now.enabled && now.runAsUserId === t.runAsUserId && now.gmail?.connectionId === t.gmail?.connectionId) await pauseTrigger(now, reason)
+}
+
+/** "Run now" on a Gmail trigger: run it on the newest email it would listen to, as a try. */
+async function runGmailNow(actor: Actor, t: TriggerRow, f: FlowRow) {
+  if (!t.gmail) throw invalid('This Gmail trigger has no mailbox.', 'Save it again with flow_trigger_set.')
+  if (t.runAsUserId !== actor.userId) throw forbidden(`This trigger reads ${(await names([t.runAsUserId])).get(t.runAsUserId) ?? 'someone else'}'s email, so only they can run it by hand.`)
+  const { gmailAccess, mayStillUse } = await import('./connections')
+  if (!(await mayStillUse(t.gmail.connectionId, actor.userId))) throw forbidden("You can't use this trigger's Gmail connection anymore.")
+  // A personal mailbox is under the person's id, a team one under "".
+  let access = await gmailAccess(t.gmail.connectionId, t.runAsUserId)
+  if (access?.conn.credentialMode === 'shared') access = await gmailAccess(t.gmail.connectionId, '')
+  if (!access?.deps) throw invalid("This trigger's Gmail isn't signed in.", `Sign in on the Connections page (${appUrl()}/app/connections).`)
+  const { gmailLatestMessageId, gmailMessageForTrigger, gmailFailure } = await import('./gmail')
+  const hint = `Sign in again on the Connections page (${appUrl()}/app/connections).`
+  const id = await gmailLatestMessageId(access.deps, t.gmail.label).catch((err) => {
+    throw gmailFailure(err, hint)
+  })
+  if (!id) throw invalid(`There is no email labelled ${t.gmail.label} to run it on.`)
+  const email = (await gmailMessageForTrigger(access.deps, id).catch((err) => {
+    throw gmailFailure(err, hint)
+  })) as unknown as Record<string, Json>
+  if (f.spaceId === TEAM && !(await flowAudience(actor, f))) throw invalid(`${f.name} is shared with everyone, so it can't run on an email.`)
+  return startRun(actor, f, { inputs: { ...t.inputs, email }, deliver: t.deliver, trigger: t, startedBy: actor.userId })
 }
 
 // ------------------------------------------------------------------ run tokens

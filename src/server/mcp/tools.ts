@@ -568,6 +568,7 @@ export const TOOLS: ToolDef[] = [
               botsNote: `The flow runs these private bots, and a team flow only runs team bots. Share them with bot_update, or the flow fails at that step.${a.people ? ' Give them the same people as the flow: a bot shared with everyone can\'t read Slack as its owner.' : ''}`,
             }
           : {}),
+        ...(r.gmailMail ? { gmailNote: 'This flow starts on new email in the mailbox of the person its trigger runs as, and every run keeps the email that started it. The people it is shared with can read those emails in its runs. Tell the user.' } : {}),
         ...(r.slackMessages ? { slackNote: 'This flow starts on the Slack messages of the person its trigger runs as, and every run keeps the message that started it. The people it is shared with can read those messages in its runs. Tell the user.' } : {}),
       }
     },
@@ -925,6 +926,9 @@ export const TOOLS: ToolDef[] = [
         minRole: c.minRole,
         access: c.accessMode,
         instructions: c.instructions,
+        // Gmail: where its push subscription posts (admins only), and the topic Gmail announces new mail on.
+        ...('pushUrl' in c ? { pushUrl: c.pushUrl } : {}),
+        ...(c.type === 'gmail' ? { pushTopic: c.pushTopic ?? null } : {}),
       })),
   },
   {
@@ -962,7 +966,7 @@ export const TOOLS: ToolDef[] = [
     name: 'connection_update',
     title: 'Update connection',
     description:
-      'Change a connection: rotate its token, rename it, limit which tools are exposed (toolAllowlist), mark tools read-only for viewers, set agent instructions, or (admins) restrict who can use it.',
+      'Change a connection: rotate its token, rename it, limit which tools are exposed (toolAllowlist), mark tools read-only for viewers, set agent instructions, (admins) restrict who can use it, or (admins, Gmail) set the Pub/Sub topic that makes Gmail triggers hear about new mail within seconds.',
     schema: z.object({
       connection: z.string().describe('Slug or id'),
       name: z.string().optional(),
@@ -980,9 +984,19 @@ export const TOOLS: ToolDef[] = [
       minRole: z.enum(['admin', 'member', 'viewer']).optional(),
       accessMode: z.enum(['all', 'restricted']).optional(),
       allowedUsers: z.array(z.string()).optional().describe('Emails or user ids allowed when accessMode is restricted.'),
+      pushTopic: z
+        .string()
+        .nullable()
+        .optional()
+        .describe(
+          'Gmail connections, admins only: the Pub/Sub topic Gmail announces new mail on, as projects/<project id>/topics/<topic>, in the Google Cloud project that owns the OAuth client. Set up the topic and its push subscription first (the result and connections_list give the pushUrl; see the brainspace-connections skill). Without it, Gmail triggers check every minute. null removes it.',
+        ),
     }),
     minRole: 'member',
-    run: async (actor, a) => conns.updateConnection(actor, a.connection, a),
+    run: async (actor, a) => {
+      const updated = await conns.updateConnection(actor, a.connection, a)
+      return a.pushTopic !== undefined ? { ...updated, push: await conns.gmailPushSetup(actor, a.connection) } : updated
+    },
   },
   {
     name: 'connection_authorize',
