@@ -1147,8 +1147,8 @@ async function connectClient(conn: ConnRow, key: string, opts: { fresh?: boolean
 }
 
 /** Run something against an upstream, reusing the cached handshake and retrying once if it went stale. */
-async function withClient<T>(conn: ConnRow, key: string, fn: (client: Client) => Promise<T>): Promise<T> {
-  const { client, reused } = await connectClient(conn, key)
+async function withClient<T>(conn: ConnRow, key: string, fn: (client: Client) => Promise<T>, opts: { fresh?: boolean } = {}): Promise<T> {
+  const { client, reused } = await connectClient(conn, key, opts)
   try {
     return await fn(client)
   } catch (err) {
@@ -1239,7 +1239,9 @@ async function fetchTools(conn: ConnRow, key: string) {
       if (!cursor) break
     }
     return { tools: assignExposedNames(conn, tools), instructions: client.getInstructions() ?? null, iconUrl: serverIcon(client.getServerVersion()?.icons) }
-  })
+    // Always a fresh handshake. A client that resumes a cached session never learns what the server
+    // can do, and the SDK then answers listTools() with an empty list without asking the server.
+  }, { fresh: true })
 }
 
 async function cacheTools(conn: ConnRow, fetched: { tools: CachedTool[]; instructions: string | null; iconUrl: string | null }) {
