@@ -115,7 +115,7 @@ const TOOLS: Omit<CachedTool, 'exposedName'>[] = [
     name: 'read_thread',
     title: 'Read a thread',
     description:
-      'Read an email thread: every message with who sent it, who it went to, when, its text and its attachments. HTML mail comes back as plain text. Read an attachment with read_attachment.',
+      'Read an email thread: every message with who sent it, who it went to, when, its text and its attachments. HTML mail comes back as plain text. A reply\'s quote of the earlier emails is left off, since those are in the thread as messages of their own (quoteRemoved: true). On a long thread the older messages are cut short (truncated: true) so the result stays readable; pass last for fewer, fuller messages. Read an attachment with read_attachment.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -393,6 +393,86 @@ async function searchThreads(c: Ctx, a: Obj) {
   return { threads, nextPageToken: list.nextPageToken as string | undefined }
 }
 
+/**
+ * Where a reply starts quoting the emails before it: "On … wrote:", an "Original
+ * Message" line, or Outlook's "From: … Sent: …" block. A forwarded message is
+ * new content, not a quote, so "Forwarded message" doesn't count.
+ */
+const QUOTE_STARTS = [
+  /^[ \t]*On [^\n]{4,240}?(?:\n[^\n]{0,240}?){0,2}wrote:[ \t]*$/m,
+  /^[ \t]*-{2,}[ \t]*Original Message[ \t]*-{2,}/im,
+  /^[ \t]*(?:_{10,}[ \t]*\n)?[ \t]*From:[^\n]+\n[ \t]*(?:Sent|Date):[^\n]+/im,
+]
+
+/** A reply's own words, without the earlier emails it quotes below them. Returns the text unchanged when there is no quote, or nothing would be left. */
+export function withoutQuote(text: string): { text: string; quoted: boolean } {
+  let cut = text.length
+  for (const re of QUOTE_STARTS) {
+    const m = re.exec(text)
+    if (!m || m.index >= cut) continue
+    // The header block of a forwarded email looks the same, and that is content the person sent on.
+    const before = text.slice(Math.max(0, m.index - 200), m.index)
+    const block = text.slice(m.index, m.index + 600)
+    if (/(Forwarded message|Begin forwarded message)/i.test(before) || /^[ \t]*Subject:[ \t]*(FW|Fwd)\b/im.test(block)) continue
+    cut = m.index
+  }
+  let own = text.slice(0, cut)
+  // Then any block of "> " lines left at the end.
+  const lines = own.replace(/\s+$/, '').split('\n')
+  let end = lines.length
+  while (end > 0 && /^\s*>/.test(lines[end - 1]!)) end--
+  if (end < lines.length && lines.length - end >= 2) own = lines.slice(0, end).join('\n')
+  own = own.replace(/\s+$/, '')
+  if (own.length === text.replace(/\s+$/, '').length || !own.trim()) return { text, quoted: false }
+  return { text: own, quoted: true }
+}
+
+/** A thread's result stays under this, safely inside the 40,000 characters a tool result can carry. */
+const THREAD_RESULT_CHARS = 36_000
+/** What an older message keeps when a long thread has to be cut down. */
+const OLDER_MESSAGE_CHARS = 600
+
+type ThreadMessage = Omit<ReturnType<typeof messageSummary>, 'text' | 'truncated' | 'totalChars'> & {
+  text: string
+  truncated?: boolean
+  totalChars?: number
+  draftId?: string
+  quoteRemoved?: boolean
+}
+
+/** Cut a long thread down to size: older messages first, the newest last. */
+export function fitThread<T extends { messages: ThreadMessage[] }>(result: T, max = THREAD_RESULT_CHARS): T & { note?: string } {
+  const size = () => JSON.stringify(result).length
+  if (size() <= max) return result
+  // Room for the truncated markers and the note added after the cutting.
+  const limit = max - 600
+  const msgs = result.messages
+  const shorten = (m: ThreadMessage, keep: number) => {
+    const text = String(m.text ?? '')
+    if (text.length <= keep) return
+    m.totalChars = m.totalChars ?? text.length
+    m.text = text.slice(0, keep)
+    m.truncated = true
+  }
+  // Older messages down to a short excerpt, oldest first, until it fits.
+  for (let i = 0; i < msgs.length - 1 && size() > limit; i++) shorten(msgs[i]!, OLDER_MESSAGE_CHARS)
+  // Then the newest, to whatever room is left.
+  const newest = msgs[msgs.length - 1]
+  if (newest && size() > limit) shorten(newest, Math.max(String(newest.text ?? '').length - (size() - limit) - 100, OLDER_MESSAGE_CHARS))
+  // Still too big (dozens of messages): leave the oldest out.
+  let dropped = 0
+  while (msgs.length > 1 && size() > limit) {
+    msgs.shift()
+    dropped++
+  }
+  const parts = [
+    (result as { note?: string }).note,
+    'This is a long thread, so older messages are cut short (truncated: true). Call read_thread with last set to a small number for fewer, fuller messages.',
+    dropped ? `The ${dropped} oldest shown ${dropped === 1 ? 'message was' : 'messages were'} left out to fit.` : undefined,
+  ].filter(Boolean)
+  return Object.assign(result, { note: parts.join(' ') })
+}
+
 async function readThread(c: Ctx, a: Obj) {
   const id = requiredId(a, 'threadId')
   const t = await getJson(c, `/threads/${id}`, { format: 'full' })
@@ -401,14 +481,25 @@ async function readThread(c: Ctx, a: Obj) {
   const shown = all.slice(-last)
   // A draft is rewritten by its draft id, which a thread doesn't carry, so look those up.
   const drafts = shown.some((m) => ((m.labelIds as string[] | undefined) ?? []).includes('DRAFT')) ? await draftIds(c) : new Map<string, string>()
-  return {
+  const first = String(all[0]?.id ?? '')
+  const messages = shown.map((m): ThreadMessage => {
+    const s: ThreadMessage = { ...messageSummary(m), ...(drafts.has(String(m.id)) ? { draftId: drafts.get(String(m.id)) } : {}) }
+    // Every reply quotes the emails before it, which are in the thread already. The first message
+    // keeps its quote: that can be the only copy of a conversation that started somewhere else.
+    if (String(m.id) !== first && typeof s.text === 'string') {
+      const own = withoutQuote(s.text)
+      if (own.quoted) Object.assign(s, { text: own.text, quoteRemoved: true })
+    }
+    return s
+  })
+  return fitThread({
     threadId: id,
     subject: header(all[0]?.payload, 'Subject'),
     link: threadLink(c, id),
     totalMessages: all.length,
     ...(shown.length < all.length ? { note: `Showing the last ${shown.length} of ${all.length} messages.` } : {}),
-    messages: shown.map((m) => ({ ...messageSummary(m), ...(drafts.has(String(m.id)) ? { draftId: drafts.get(String(m.id)) } : {}) })),
-  }
+    messages,
+  })
 }
 
 /** Message id to draft id, for the mailbox's most recent drafts. */

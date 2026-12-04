@@ -531,9 +531,21 @@ export class FlowBrain extends WorkerEntrypoint<Env, BrainProps> {
         if (run.mode === 'test' && !info.readOnly) {
           return this.#capture(c, 'connection', `${info.slug} · ${a.tool}`, JSON.stringify(a.args ?? {}))
         }
-        const result = (await callConnectionTool(actor, info.id, String(a.tool), a.args ?? {})) as { isError?: boolean; content?: { type: string; text?: string }[]; structuredContent?: unknown }
+        const result = (await callConnectionTool(actor, info.id, String(a.tool), a.args ?? {})) as {
+          isError?: boolean
+          content?: { type: string; text?: string }[]
+          structuredContent?: unknown
+          _meta?: { brainspaceTruncated?: { shown: number; total: number } }
+        }
         const text = (result.content ?? []).filter((x) => x.type === 'text').map((x) => x.text).join('\n')
         if (result.isError) throw new AppError('upstream', `${info.name} ${a.tool} failed: ${text.slice(0, 1000)}`)
+        // Cut off, the result is half a JSON document. Handing that back as a string would let the flow carry on with nothing.
+        const cut = result._meta?.brainspaceTruncated
+        if (cut) {
+          throw new AppError('too_large', `${info.name} ${a.tool} returned ${cut.total.toLocaleString()} characters, more than the ${cut.shown.toLocaleString()} a connection call can hand back.`, {
+            hint: 'Ask for less: a smaller limit or page size, fewer fields, or for Gmail read_thread a smaller last.',
+          })
+        }
         if (result.structuredContent) return result.structuredContent
         try {
           return JSON.parse(text)

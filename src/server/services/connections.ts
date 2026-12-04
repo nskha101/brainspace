@@ -1590,6 +1590,8 @@ async function capResult(actor: Actor, conn: ConnRow, tool: string, r: CallResul
   if (/[\uD800-\uDBFF]$/.test(head)) head = head.slice(0, -1)
   return {
     isError: r.isError,
+    // Flow code can't page through the rest the way an agent can, so a flow treats this as an error (flows/runtime.ts).
+    _meta: { brainspaceTruncated: { id, shown: head.length, total: full.length } },
     content: [
       { type: 'text', text: head },
       {
