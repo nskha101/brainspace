@@ -1,7 +1,7 @@
 import { Link, createFileRoute, useRouter } from '@tanstack/react-router'
 import { useState } from 'react'
 import { toast } from 'sonner'
-import { KeyRound, AlertTriangle, CalendarClock, ChevronDown, ChevronRight, Code2, FolderOpen, Pause, Play, Play as PlayIcon, ShieldCheck, Sparkles, Trash2, Webhook, Bookmark, Pencil, MessageSquare } from 'lucide-react'
+import { KeyRound, AlertTriangle, CalendarClock, ChevronDown, ChevronRight, Code2, FolderOpen, Pause, Play, Play as PlayIcon, ShieldCheck, Sparkles, Trash2, Webhook, Bookmark, Pencil, MessageSquare, Mail } from 'lucide-react'
 import { flowFn, flowTriggerApproveFn, flowTriggerRemoveFn, flowTriggerRunFn, flowTriggerSetFn } from '../lib/api'
 import { Badge, Button, ItemIcon, Menu, MenuItem } from '../components/ui'
 import { FlowDiagram } from '../components/FlowDiagram'
@@ -91,6 +91,9 @@ function FlowPage() {
               </MenuItem>
               <MenuItem icon={<MessageSquare />} onClick={() => setTrig({ open: true, kind: 'slack' })}>
                 From my Slack
+              </MenuItem>
+              <MenuItem icon={<Mail />} onClick={() => setTrig({ open: true, kind: 'gmail' })}>
+                From my Gmail
               </MenuItem>
               <MenuItem icon={<Bookmark />} onClick={() => setTrig({ open: true, kind: 'manual' })}>
                 Save inputs as a preset
@@ -201,7 +204,7 @@ function FlowPage() {
           <ul className="divide-y divide-line rounded-lg border border-line">
             {f.triggers.map((t) => (
               <li key={t.id} className="flex flex-wrap items-center gap-3 px-4 py-3">
-                <span className="text-ink-3 [&_svg]:size-4">{t.kind === 'schedule' ? <CalendarClock /> : t.kind === 'webhook' ? <Webhook /> : t.kind === 'slack' ? <MessageSquare /> : <Bookmark />}</span>
+                <span className="text-ink-3 [&_svg]:size-4">{t.kind === 'schedule' ? <CalendarClock /> : t.kind === 'webhook' ? <Webhook /> : t.kind === 'slack' ? <MessageSquare /> : t.kind === 'gmail' ? <Mail /> : <Bookmark />}</span>
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2 text-[13.5px]">
                     <span className="font-medium">{t.name}</span>
@@ -213,11 +216,15 @@ function FlowPage() {
                     {t.kind === 'webhook' ? ` · ${t.verify ? webhookCheckLabel(t.verify) : 'open to anyone with the URL'}` : ''}
                     {t.kind === 'webhook' && t.oneAtATime ? ` · one run at a time${t.held ? ', one waiting' : ''}` : ''}
                     {t.kind === 'slack' ? ` · ${[t.slack?.messages && 'their Slack messages', t.slack?.actions?.length && `clicks on ${t.slack.actions.join(', ')}`].filter(Boolean).join(' and ')}` : ''}
+                    {t.kind === 'gmail' && t.gmail
+                      ? ` · new email ${t.gmail.label === 'INBOX' ? 'in the inbox' : `labelled ${t.gmail.label}`}${t.gmail.mailbox ? ` (${t.gmail.mailbox})` : ''}${t.gmail.hears && t.gmail.hears !== 'starting' ? ` · starts ${t.gmail.hears}` : ''}`
+                      : ''}
                     {t.nextRunAt ? ` · next ${when(t.nextRunAt)}` : ''}
                     {(t.deliver as Destination[]).length ? ` · sends to ${(t.deliver as Destination[]).map(destinationLabel).join(', ')}` : ''}
                     {t.lastStatus ? ` · last: ${t.lastStatus}${t.lastRunAt ? ` ${timeAgo(t.lastRunAt)}` : ''}` : ''}
                   </div>
                   {t.pausedReason && <div className="mt-1 text-[12.5px] text-[#8a5a00]">{t.pausedReason}</div>}
+                  {t.kind === 'gmail' && t.enabled && t.gmail?.error && <div className="mt-1 text-[12.5px] text-[#8a5a00]">{t.gmail.error}</div>}
                 </div>
                 <div className="flex items-center gap-1.5">
                   {t.needsConsent && t.mine && (

@@ -704,6 +704,132 @@ async function updateDraft(c: Ctx, a: Obj) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// New mail, for Gmail triggers (gmail-trigger.ts)
+
+function ctxFor(deps: GmailDeps): Ctx {
+  return { ...deps, f: deps.fetch ?? ((input, init) => fetch(input, init)) }
+}
+
+/** The mailbox's address and where its history is now. */
+export async function gmailProfile(deps: GmailDeps): Promise<{ email: string; historyId: string }> {
+  const j = await getJson(ctxFor(deps), '/profile')
+  return { email: String(j.emailAddress ?? ''), historyId: String(j.historyId ?? '') }
+}
+
+/**
+ * Ask Gmail to announce changes to these labels on a Pub/Sub topic. A watch
+ * lasts seven days; Google asks for it to be renewed once a day.
+ */
+export async function gmailWatch(deps: GmailDeps, topic: string, labelIds: string[]): Promise<{ historyId: string; expiresAt: number }> {
+  const c = ctxFor(deps)
+  const body = labelIds.length ? { topicName: topic, labelIds, labelFilterBehavior: 'INCLUDE' } : { topicName: topic }
+  const res = await call(c, `${GMAIL_API}/watch`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+  const j = (await res.json()) as Obj
+  return { historyId: String(j.historyId ?? ''), expiresAt: Number(j.expiration ?? Date.now() + 7 * 86_400_000) }
+}
+
+export async function gmailStopWatch(deps: GmailDeps) {
+  await call(ctxFor(deps), `${GMAIL_API}/stop`, { method: 'POST' })
+}
+
+/** A message that came into the mailbox, or a label someone added to one, in history order. */
+export type MailEvent = { messageId: string; threadId: string; labelIds: string[]; addedLabel?: string; historyId: string }
+
+/**
+ * What happened in the mailbox since `startHistoryId`: new messages and added
+ * labels. `expired` means Gmail no longer has history that far back (about a
+ * week), so the caller starts again from now.
+ */
+export async function gmailChanges(
+  deps: GmailDeps,
+  startHistoryId: string,
+  maxPages = 10,
+): Promise<{ events: MailEvent[]; historyId: string; complete: boolean } | { expired: true }> {
+  const c = ctxFor(deps)
+  const events: MailEvent[] = []
+  let pageToken: string | undefined
+  let latest = startHistoryId
+  for (let page = 0; page < maxPages; page++) {
+    let j: Obj
+    try {
+      j = await getJson(c, '/history', { startHistoryId, historyTypes: ['messageAdded', 'labelAdded'], maxResults: 500, pageToken })
+    } catch (err) {
+      if (err instanceof GmailApiError && err.status === 404) return { expired: true }
+      throw err
+    }
+    for (const h of (j.history as Obj[] | undefined) ?? []) {
+      const hid = String(h.id ?? '')
+      for (const a of (h.messagesAdded as Obj[] | undefined) ?? []) {
+        const m = a.message as Obj | undefined
+        if (m?.id) events.push({ messageId: String(m.id), threadId: String(m.threadId ?? ''), labelIds: (m.labelIds as string[] | undefined) ?? [], historyId: hid })
+      }
+      for (const a of (h.labelsAdded as Obj[] | undefined) ?? []) {
+        const m = a.message as Obj | undefined
+        if (!m?.id) continue
+        for (const label of (a.labelIds as string[] | undefined) ?? []) {
+          events.push({ messageId: String(m.id), threadId: String(m.threadId ?? ''), labelIds: (m.labelIds as string[] | undefined) ?? [], addedLabel: label, historyId: hid })
+        }
+      }
+    }
+    if (j.historyId) latest = String(j.historyId)
+    pageToken = j.nextPageToken ? String(j.nextPageToken) : undefined
+    if (!pageToken) return { events, historyId: latest, complete: true }
+  }
+  // More than maxPages of history: hand back what was read. The caller saves the last history id it got through.
+  return { events, historyId: events.at(-1)?.historyId ?? startHistoryId, complete: false }
+}
+
+/** The mailbox's labels, system and the person's own. */
+export async function gmailLabels(deps: GmailDeps) {
+  return (await listLabels(ctxFor(deps))).labels
+}
+
+/** The newest email with this label, for running a Gmail trigger by hand. */
+export async function gmailLatestMessageId(deps: GmailDeps, label: string) {
+  const j = await getJson(ctxFor(deps), '/messages', { labelIds: [label], maxResults: 10 })
+  const ids = ((j.messages as Obj[] | undefined) ?? []).map((m) => String(m.id))
+  return ids[0] ?? null
+}
+
+/** Emails a Gmail trigger never starts on: its own sent mail, drafts, spam and trash. */
+const NEVER = new Set(['SENT', 'DRAFT', 'SPAM', 'TRASH'])
+const BULK = new Set(['CATEGORY_PROMOTIONS', 'CATEGORY_SOCIAL'])
+
+/** Whether this change in the mailbox starts this trigger. */
+export function startsTrigger(on: { label: string; promotions?: boolean }, e: MailEvent) {
+  const label = on.label || 'INBOX'
+  if (e.addedLabel) {
+    // A label put on an older email counts for a trigger on that label. Moving mail back to the inbox doesn't count as new mail.
+    if (label === 'INBOX' || e.addedLabel !== label) return false
+  } else if (!e.labelIds.includes(label)) {
+    return false
+  }
+  if (e.labelIds.some((l) => NEVER.has(l))) return false
+  if (!on.promotions && e.labelIds.some((l) => BULK.has(l))) return false
+  return true
+}
+
+/** The run a message starts for a trigger. The same message never starts the same trigger twice. */
+export function gmailRunId(triggerId: string, messageId: string) {
+  return `run_gm_${triggerId.replace(/^ftr_/, '')}_${messageId}`.slice(0, 100)
+}
+
+/** One email as a Gmail trigger hands it to a flow: who, what, the text and a link. */
+export async function gmailMessageForTrigger(deps: GmailDeps, messageId: string) {
+  const c = ctxFor(deps)
+  const m = await getJson(c, `/messages/${encodeURIComponent(messageId)}`, { format: 'full' })
+  const s = messageSummary(m)
+  return {
+    ...s,
+    threadId: String(m.threadId ?? ''),
+    replyToAddress: header(m.payload, 'Reply-To'),
+    messageIdHeader: header(m.payload, 'Message-ID') ?? header(m.payload, 'Message-Id'),
+    snippet: typeof m.snippet === 'string' ? m.snippet : undefined,
+    link: threadLink(c, String(m.threadId ?? messageId)),
+  }
+}
+
 // A Map, so a tool name like "constructor" can't reach Object.prototype.
 const RUNNERS = new Map<string, (c: Ctx, a: Obj) => Promise<unknown>>([
   ['search_threads', searchThreads],

@@ -218,7 +218,7 @@ export function ShareDialog({
       footer={
         <>
           <Button onClick={onClose}>Cancel</Button>
-          <Button variant="primary" onClick={save} loading={busy} disabled={!changed || (isPrivate && (!to.trim() || (who === 'some' && !others) || (who !== 'me' && !!needs?.blocked.length) || (who === 'everyone' && !!needs?.slackMessages)))}>
+          <Button variant="primary" onClick={save} loading={busy} disabled={!changed || (isPrivate && (!to.trim() || (who === 'some' && !others) || (who !== 'me' && !!needs?.blocked.length) || (who === 'everyone' && !!(needs?.slackMessages || needs?.gmailMail))))}>
             {isPrivate ? 'Share' : 'Save'}
           </Button>
         </>
@@ -277,11 +277,16 @@ export function ShareDialog({
 /** The private things a flow uses, which become shared when the flow does. */
 function FlowNeeds({ needs, some }: { needs: Needs; some: boolean }) {
   const audience = some ? 'The people you pick' : 'Everyone in the workspace'
-  if (needs.slackMessages && !some) {
+  if ((needs.slackMessages || needs.gmailMail) && !some) {
     return (
       <div className="rounded-md bg-danger-wash/60 px-3 py-2.5 text-[13px] text-danger">
         <div className="font-medium">This flow can't be shared with everyone</div>
-        <p className="mt-1">It starts on your Slack messages, and every run keeps the message that started it. Share it with specific people instead.</p>
+        <p className="mt-1">
+          {needs.slackMessages
+            ? 'It starts on your Slack messages, and every run keeps the message that started it.'
+            : 'It starts on your new email, and every run keeps the email that started it.'}{' '}
+          Share it with specific people instead.
+        </p>
       </div>
     )
   }
@@ -297,9 +302,14 @@ function FlowNeeds({ needs, some }: { needs: Needs; some: boolean }) {
       </div>
     )
   }
-  if (!needs.items.length && !needs.bots.length && !needs.slackMessages) return null
+  if (!needs.items.length && !needs.bots.length && !needs.slackMessages && !needs.gmailMail) return null
   return (
     <div className="space-y-2 rounded-md bg-wash px-3 py-2.5 text-[13px] text-ink-2">
+      {needs.gmailMail && (
+        <p>
+          <span className="font-medium text-ink">They will see your email in its runs.</span> This flow starts on new email in your mailbox, and every run keeps the email that started it.
+        </p>
+      )}
       {needs.slackMessages && (
         <p>
           <span className="font-medium text-ink">They will see your Slack messages in its runs.</span> This flow starts on the messages you can see in Slack, DMs included, and every run keeps the message that started it.

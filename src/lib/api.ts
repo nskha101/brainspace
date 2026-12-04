@@ -329,7 +329,7 @@ export const shareNeedsFn = createServerFn({ method: 'GET' })
       const a = await actor()
       const { parsePath } = await import('../server/paths')
       const plan = await (await import('../server/services/flow-share')).planFlowShare(a, parsePath(a, data.path), parsePath(a, data.to).path)
-      return plan && { items: plan.items, bots: plan.bots, slackMessages: plan.slackMessages, blocked: plan.blocked }
+      return plan && { items: plan.items, bots: plan.bots, slackMessages: plan.slackMessages, gmailMail: plan.gmailMail, blocked: plan.blocked }
     }),
   )
 
@@ -732,7 +732,7 @@ export const flowTriggerSetFn = createServerFn({ method: 'POST' })
     v<{
       flow: string
       id?: string
-      kind?: 'manual' | 'schedule' | 'webhook' | 'slack'
+      kind?: 'manual' | 'schedule' | 'webhook' | 'slack' | 'gmail'
       name?: string
       cron?: string
       timezone?: string
@@ -743,6 +743,7 @@ export const flowTriggerSetFn = createServerFn({ method: 'POST' })
       slack?: { messages?: boolean; actions?: string[] }
       verify?: { scheme: 'slack' | 'github' | 'stripe' | 'standard' | 'hmac' | 'header'; secret: string; header?: string } | null
       oneAtATime?: boolean
+      gmail?: { connection?: string; label?: string; promotions?: boolean }
     }>,
   )
   .handler(({ data }) =>

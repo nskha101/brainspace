@@ -50,9 +50,11 @@ export type TemplateNeeds = {
 
 export type TemplateTrigger = {
   flow: string
-  kind: 'schedule' | 'webhook' | 'slack'
+  kind: 'schedule' | 'webhook' | 'slack' | 'gmail'
   /** Slack triggers: what they listen for. */
   slack?: import('../db').SlackTriggerOn
+  /** Gmail triggers: the label and whether Promotions and Social count. Each person's own mailbox. */
+  gmail?: { label?: string; promotions?: boolean }
   name?: string
   cron?: string
   timezone?: string
@@ -127,14 +129,19 @@ function parseBot(file: string, md: string): TemplateBot {
   }
 }
 
+function gmailOn(g: Record<string, unknown>) {
+  return { ...(typeof g.label === 'string' ? { label: g.label } : {}), ...(g.promotions === true ? { promotions: true } : {}) }
+}
+
 function parseTriggers(v: unknown): TemplateTrigger[] {
   if (!Array.isArray(v)) return []
   return v
     .filter((t): t is Record<string, unknown> => !!t && typeof t === 'object')
     .map((t) => ({
       flow: str(t.flow),
-      kind: t.kind === 'schedule' ? ('schedule' as const) : t.kind === 'slack' ? ('slack' as const) : ('webhook' as const),
+      kind: t.kind === 'schedule' ? ('schedule' as const) : t.kind === 'slack' ? ('slack' as const) : t.kind === 'gmail' ? ('gmail' as const) : ('webhook' as const),
       slack: t.kind === 'slack' && t.slack && typeof t.slack === 'object' ? (t.slack as import('../db').SlackTriggerOn) : undefined,
+      gmail: t.kind === 'gmail' && t.gmail && typeof t.gmail === 'object' ? gmailOn(t.gmail as Record<string, unknown>) : undefined,
       name: strOrNull(t.name) ?? undefined,
       cron: strOrNull(t.cron) ?? undefined,
       timezone: strOrNull(t.timezone) ?? undefined,
@@ -461,8 +468,10 @@ export async function createTemplate(actor: Actor, input: CreateTemplateInput) {
   const triggers: TemplateTrigger[] = flows.flatMap((f) =>
     f.triggers.map((t) => ({
       flow: f.row.name,
-      kind: t.kind as 'schedule' | 'webhook' | 'slack',
+      kind: t.kind as 'schedule' | 'webhook' | 'slack' | 'gmail',
       slack: t.kind === 'slack' ? (t.slack ?? undefined) : undefined,
+      // A label of the maker's own (Label_123) means nothing in someone else's mailbox, so the template keeps its name.
+      gmail: t.kind === 'gmail' && t.gmail ? { label: t.gmail.label, promotions: t.gmail.promotions } : undefined,
       name: t.name ? gen.run(t.name) : undefined,
       cron: t.cron ?? undefined,
       timezone: t.timezone ?? undefined,
@@ -666,10 +675,13 @@ export async function useTemplate(actor: Actor, ref: string, opts: { fields?: Re
         timezone: tr.timezone,
         inputs: tr.inputs ? fillDeep(tr.inputs, values) : undefined,
         slack: tr.slack,
+        gmail: tr.gmail,
       })
       if (r.webhookUrl && tr.kind === 'webhook') webhooks.push({ for: tr.flow, url: r.webhookUrl })
     } catch (err) {
-      todo.push(`Add the ${tr.kind === 'schedule' ? `schedule (${tr.cron})` : tr.kind === 'slack' ? `Slack (${JSON.stringify(tr.slack ?? { messages: true })})` : 'webhook'} trigger to ${tr.flow} with flow_trigger_set once ${tr.kind === 'slack' ? 'your Slack account is connected (slack_account)' : 'its secrets are in'}: ${(err as Error).message}`)
+      const what = tr.kind === 'schedule' ? `schedule (${tr.cron})` : tr.kind === 'slack' ? `Slack (${JSON.stringify(tr.slack ?? { messages: true })})` : tr.kind === 'gmail' ? `Gmail (${JSON.stringify(tr.gmail ?? { label: 'INBOX' })})` : 'webhook'
+      const once = tr.kind === 'slack' ? 'your Slack account is connected (slack_account)' : tr.kind === 'gmail' ? "you've signed in to Gmail on the Connections page" : 'its secrets are in'
+      todo.push(`Add the ${what} trigger to ${tr.flow} with flow_trigger_set once ${once}: ${(err as Error).message}`)
     }
   }
 

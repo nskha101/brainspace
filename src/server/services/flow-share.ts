@@ -32,11 +32,18 @@ export type FlowSharePlan = {
    * started it. Whoever it is shared with can read those, so it can't go to everyone.
    */
   slackMessages: boolean
+  /** It starts on new email in its owner's mailbox, and every run keeps that email. Same rule as Slack messages. */
+  gmailMail: boolean
   /** Reasons the flow can't be shared as it is. */
   blocked: string[]
 }
 
 /** Why a flow that starts on Slack messages can't be shared with everyone. */
+export const GMAIL_MAIL_OPEN = {
+  message: "This flow starts on new email, and every run keeps the email that started it, so it can't be shared with everyone.",
+  hint: 'Share it with only certain people (pass people), who will be able to read those emails in its runs. Or remove its Gmail trigger first.',
+}
+
 export const SLACK_MESSAGES_OPEN = {
   message: 'This flow starts on your Slack messages, and every run keeps the message that started it, so it can\'t be shared with everyone.',
   hint: 'Share it with only certain people (pass people), who will be able to read those messages in its runs. Or change its trigger to listen only for button clicks first.',
@@ -139,7 +146,13 @@ export async function planFlowShare(actor: Actor, src: { spaceId: string; path: 
     .innerJoin(flow, eq(flow.id, flowTrigger.flowId))
     .where(and(eq(flow.workspaceId, actor.workspaceId), eq(flow.folderNodeId, root.folder.id), eq(flowTrigger.kind, 'slack'), eq(flowTrigger.enabled, true), sql`json_extract(${flowTrigger.slack}, '$.messages')`))
     .limit(1)
-  return { items, moves, usesPrivate, bots, slackMessages: !!listening, blocked }
+  const [mail] = await db
+    .select({ id: flowTrigger.id })
+    .from(flowTrigger)
+    .innerJoin(flow, eq(flow.id, flowTrigger.flowId))
+    .where(and(eq(flow.workspaceId, actor.workspaceId), eq(flow.folderNodeId, root.folder.id), eq(flowTrigger.kind, 'gmail'), eq(flowTrigger.enabled, true)))
+    .limit(1)
+  return { items, moves, usesPrivate, bots, slackMessages: !!listening, gmailMail: !!mail, blocked }
 }
 
 /** Whether sharing the flow needs more than moving its folder. */

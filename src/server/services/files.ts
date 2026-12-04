@@ -1280,6 +1280,8 @@ export type PromoteResult = {
   privateBots: string[]
   /** The flow starts on its owner's Slack messages, which the people it is now shared with can read in its runs. */
   slackMessages: boolean
+  /** The flow starts on new email in its owner's mailbox, which the people it is now shared with can read in its runs. */
+  gmailMail: boolean
 }
 
 /**
@@ -1319,7 +1321,7 @@ export async function promote(
     await assertCanSee(actor, TEAM, destPath)
     target = await getLive(actor, TEAM, destPath)
   }
-  const result: PromoteResult = { node: null, promoted: true, keptPrivateCopy: !!opts.keepCopy, updated: [], created: [], alsoShared: [], privateBots: [], slackMessages: false }
+  const result: PromoteResult = { node: null, promoted: true, keptPrivateCopy: !!opts.keepCopy, updated: [], created: [], alsoShared: [], privateBots: [], slackMessages: false, gmailMail: false }
   const srcLabel = displayPath(actor, src.spaceId, src.path)
 
   // A team flow can't reach personal spaces, so what a private flow uses there is shared along with it.
@@ -1327,6 +1329,7 @@ export async function promote(
   const flowShare = src.kind === 'folder' ? await import('./flow-share') : null
   const plan = flowShare ? await flowShare.planFlowShare(actor, src, destPath) : null
   if (flowShare && plan?.slackMessages && !access && !opts.keepCopy) throw invalid(flowShare.SLACK_MESSAGES_OPEN.message, flowShare.SLACK_MESSAGES_OPEN.hint)
+  if (flowShare && plan?.gmailMail && !access && !opts.keepCopy) throw invalid(flowShare.GMAIL_MAIL_OPEN.message, flowShare.GMAIL_MAIL_OPEN.hint)
   if (flowShare && flowShare.needsWork(plan)) {
     if (plan.blocked.length) throw invalid(plan.blocked.join(' '))
     if (opts.keepCopy) {
@@ -1348,6 +1351,7 @@ export async function promote(
   }
   result.privateBots = plan?.bots ?? []
   result.slackMessages = !!plan?.slackMessages && !opts.keepCopy
+  result.gmailMail = !!plan?.gmailMail && !opts.keepCopy
   // Runs once the flow's own move is known to be possible, so a refused promote shares nothing.
   const shareNeeds = async () => {
     if (!flowShare || !flowShare.needsWork(plan)) return

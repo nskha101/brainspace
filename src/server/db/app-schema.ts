@@ -276,6 +276,12 @@ export const connection = sqliteTable(
       string[] | null
     >(),
     instructions: text('instructions'),
+    /**
+     * Gmail only: the Pub/Sub topic Gmail announces new mail on, as
+     * projects/<project>/topics/<topic>, in the project of the OAuth client.
+     * Without it, Gmail triggers check each mailbox every minute instead.
+     */
+    pushTopic: text('push_topic'),
     toolsCache: text('tools_cache', { mode: 'json' }).$type<CachedTool[]>(),
     toolsCachedAt: integer('tools_cached_at', { mode: 'timestamp_ms' }),
     status: text('status')
@@ -478,6 +484,14 @@ export const flow = sqliteTable(
  */
 export type SlackTriggerOn = { messages?: boolean; actions?: string[] }
 
+/**
+ * What starts a Gmail trigger: a new email in the run-as person's mailbox, on
+ * the Gmail connection they signed in to. `label`: the label the email has to
+ * carry, INBOX by default; with another label, adding it to an older email
+ * counts too. `promotions`: also emails Gmail files under Promotions or Social.
+ */
+export type GmailTriggerOn = { connectionId: string; label: string; labelName?: string; promotions?: boolean }
+
 export const flowTrigger = sqliteTable(
   'flow_trigger',
   {
@@ -488,7 +502,7 @@ export const flowTrigger = sqliteTable(
     flowId: text('flow_id')
       .notNull()
       .references(() => flow.id, { onDelete: 'cascade' }),
-    kind: text('kind').$type<'manual' | 'schedule' | 'webhook' | 'slack'>().notNull(),
+    kind: text('kind').$type<'manual' | 'schedule' | 'webhook' | 'slack' | 'gmail'>().notNull(),
     name: text('name').notNull(),
     cron: text('cron'),
     timezone: text('timezone'),
@@ -508,6 +522,8 @@ export const flowTrigger = sqliteTable(
     verify: text('verify', { mode: 'json' }).$type<WebhookVerify>(),
     /** Slack triggers only: what in the run-as person's Slack starts a run. */
     slack: text('slack', { mode: 'json' }).$type<SlackTriggerOn>(),
+    /** Gmail triggers only: which mailbox, and which new emails start a run. */
+    gmail: text('gmail', { mode: 'json' }).$type<GmailTriggerOn>(),
     /**
      * Webhooks only: one run at a time. A request that comes while this trigger's
      * run is going is held in `held` (the latest one wins) and starts one more run
@@ -523,6 +539,47 @@ export const flowTrigger = sqliteTable(
     updatedAt: ts('updated_at'),
   },
   (t) => [index('flow_trigger_flow').on(t.flowId), index('flow_trigger_due').on(t.enabled, t.nextRunAt)],
+)
+
+/**
+ * A mailbox Gmail triggers listen to, while any trigger on it is on: one
+ * sign-in on one Gmail connection. `credentialKey` is the connection
+ * credential's key: the person's user id, or "" for a team mailbox that one
+ * shared sign-in opens. `historyId` is where the
+ * last check got to in Gmail's history of the mailbox. With a push topic on the
+ * connection, Gmail announces changes there and the mailbox is checked within
+ * seconds (gmail-trigger.ts); otherwise, and as a safety net, on the cron tick.
+ */
+export const gmailMailbox = sqliteTable(
+  'gmail_mailbox',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspace.id, { onDelete: 'cascade' }),
+    connectionId: text('connection_id')
+      .notNull()
+      .references(() => connection.id, { onDelete: 'cascade' }),
+    credentialKey: text('credential_key').notNull(),
+    /** The mailbox's address, lowercased. Gmail's push names the mailbox by it. */
+    email: text('email').notNull(),
+    historyId: text('history_id'),
+    /** The topic and labels of the Gmail watch in place. No topic: no watch, checked on the cron tick. */
+    topic: text('topic'),
+    labelIds: text('label_ids', { mode: 'json' }).$type<string[]>(),
+    watchExpiresAt: integer('watch_expires_at', { mode: 'timestamp_ms' }),
+    watchedAt: integer('watched_at', { mode: 'timestamp_ms' }),
+    nextCheckAt: integer('next_check_at', { mode: 'timestamp_ms' }).notNull(),
+    /** One check at a time per mailbox. A push during a check sets `again`, and the check goes round once more. */
+    leaseUntil: integer('lease_until', { mode: 'timestamp_ms' }),
+    again: integer('again', { mode: 'boolean' }).notNull().default(false),
+    lastCheckAt: integer('last_check_at', { mode: 'timestamp_ms' }),
+    lastPushAt: integer('last_push_at', { mode: 'timestamp_ms' }),
+    error: text('error'),
+    createdAt: ts('created_at'),
+    updatedAt: ts('updated_at'),
+  },
+  (t) => [uniqueIndex('gmail_mailbox_conn_key').on(t.connectionId, t.credentialKey), index('gmail_mailbox_email').on(t.email), index('gmail_mailbox_due').on(t.nextCheckAt)],
 )
 
 export type FlowRunStatus = 'queued' | 'running' | 'waiting' | 'succeeded' | 'failed' | 'cancelled'

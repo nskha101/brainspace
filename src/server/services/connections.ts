@@ -14,7 +14,7 @@ import {
 } from '@modelcontextprotocol/client'
 import type { Actor } from '../actor'
 import { ROLE_LABEL, ROLE_RANK, requireRole } from '../actor'
-import { decryptJson, encryptJson, newId, randomToken } from '../crypto'
+import { decryptJson, encryptJson, hmacSign, hmacVerify, newId, randomToken } from '../crypto'
 import {
   connection,
   connectionAccess,
@@ -54,7 +54,7 @@ import {
   runDriveTool,
   type GoogleTokens,
 } from './gdrive'
-import { GMAIL_SCOPES, gmailAccount, gmailFailure, gmailToolDefs, runGmailTool } from './gmail'
+import { GMAIL_SCOPES, gmailAccount, gmailFailure, gmailToolDefs, runGmailTool, type GmailDeps } from './gmail'
 import {
   contextDevAuthorizeUrl,
   exchangeContextDevCode,
@@ -320,6 +320,9 @@ export async function listConnections(actor: Actor, opts: { usableOnly?: boolean
     .where(eq(connection.workspaceId, actor.workspaceId))
     .orderBy(asc(connection.name))
   const access = await accessSets(rows.map((r) => r.id))
+  // Admins set up Gmail push, so they see where its subscription posts.
+  const pushUrls = new Map<string, string>()
+  if (actor.role === 'admin') for (const r of rows) if (r.type === 'gmail') pushUrls.set(r.id, await gmailPushUrl(r.id))
   const creds = rows.length
     ? await db
         .select({ connectionId: connectionCredential.connectionId, userId: connectionCredential.userId, oauthState: connectionCredential.oauthState })
@@ -362,10 +365,129 @@ export async function listConnections(actor: Actor, opts: { usableOnly?: boolean
         toolsCachedAt: c.toolsCachedAt?.getTime() ?? null,
         usable,
         hasOAuthClient: !!c.oauthClient,
+        ...(c.type === 'gmail' ? { pushTopic: c.pushTopic, ...(pushUrls.has(c.id) ? { pushUrl: pushUrls.get(c.id) } : {}) } : {}),
         createdAt: c.createdAt.getTime(),
       }
     })
     .filter((c) => !opts.usableOnly || c.usable)
+}
+
+// ---------------------------------------------------------------------------
+// Gmail triggers (./gmail-trigger.ts)
+
+/** A topic Gmail can publish to: projects/<project id>/topics/<topic>. */
+function parsePushTopic(raw: string) {
+  const v = raw.trim()
+  if (!/^projects\/[a-z][a-z0-9-]{4,28}[a-z0-9]\/topics\/[A-Za-z][\w.~+%-]{2,254}$/.test(v)) {
+    throw invalid(`"${v}" isn't a Pub/Sub topic name.`, 'Pass it as projects/<project id>/topics/<topic>, in the Google Cloud project that owns the OAuth client.')
+  }
+  return v
+}
+
+/**
+ * Where a Pub/Sub push subscription sends Gmail's announcements for this
+ * connection. The signature keeps strangers from making Brainspace check
+ * mailboxes, and names the connection, so a push can only reach its mailboxes.
+ */
+export async function gmailPushUrl(connectionId: string) {
+  return `${appUrl()}/api/gmail/push/${connectionId}.${await hmacSign(`gmailpush:${connectionId}`)}`
+}
+
+export async function verifyGmailPushToken(token: string) {
+  const dot = token.lastIndexOf('.')
+  if (dot < 0) return null
+  const id = token.slice(0, dot)
+  return (await hmacVerify(`gmailpush:${id}`, token.slice(dot + 1))) ? id : null
+}
+
+/** The push setup an admin needs for a Gmail connection: the URL, and what to do in Google Cloud. */
+export async function gmailPushSetup(actor: Actor, idOrSlug: string) {
+  requireRole(actor, 'admin', 'set up Gmail push')
+  const conn = await requireConn(actor, idOrSlug)
+  if (conn.type !== 'gmail') throw invalid(`${conn.name} isn't a Gmail connection.`)
+  return {
+    pushTopic: conn.pushTopic,
+    pushUrl: await gmailPushUrl(conn.id),
+    steps: [
+      "In Google Cloud, open the project that owns this connection's OAuth client and turn on the Cloud Pub/Sub API.",
+      'Create a topic, e.g. gmail-push.',
+      "On the topic, give gmail-api-push@system.gserviceaccount.com the Pub/Sub Publisher role. If the organization's domain-restricted sharing refuses it, that policy needs an exception for this account.",
+      'Create a push subscription on the topic with pushUrl as its endpoint and no authentication.',
+      `Save the topic here: connection_update({ connection: "${conn.slug}", pushTopic: "projects/<project id>/topics/<topic>" }).`,
+    ],
+    note: conn.pushTopic
+      ? 'Gmail triggers on this connection hear about new mail within seconds, and still check every 10 minutes in case a push went missing.'
+      : 'Until a topic is saved, Gmail triggers on this connection check for new mail every minute.',
+  }
+}
+
+/**
+ * The Gmail connection a trigger reads, as the person it runs as: the one they
+ * name, or the only one they can use and have signed in to.
+ */
+export async function gmailMailboxFor(actor: Actor, ref?: string) {
+  const db = getDb()
+  const rows = (await db.select().from(connection).where(and(eq(connection.workspaceId, actor.workspaceId), eq(connection.type, 'gmail')))).filter(
+    (c) => !ref || c.id === ref || c.slug === ref.toLowerCase(),
+  )
+  if (!rows.length) {
+    throw invalid(ref ? `There is no Gmail connection "${ref}".` : 'This workspace has no Gmail connection yet.', `Add one on the Connections page (${appUrl()}/app/connections), then sign in to your mailbox.`)
+  }
+  const access = await accessSets(rows.map((r) => r.id))
+  const usable = rows.filter((c) => canUseConnection(actor, c, access.get(c.id) ?? new Set()))
+  if (!usable.length) throw forbidden(`${actor.userName} can't use ${rows.length === 1 ? rows[0]!.name : 'any Gmail connection'}.`, 'Ask an admin for access.')
+  const signedIn: { conn: ConnRow; credentialKey: string; email: string | null }[] = []
+  for (const c of usable) {
+    const key = credentialKey(c, actor.userId)
+    const { row, data } = await loadCredential(c, key)
+    if (row && data.google?.accessToken) signedIn.push({ conn: c, credentialKey: key, email: data.google.email?.toLowerCase() ?? null })
+  }
+  if (!signedIn.length) {
+    const c = usable[0]!
+    throw invalid(
+      c.credentialMode === 'per_user' ? `${actor.userName} hasn't signed in to Gmail on ${c.name} yet.` : `${c.name} isn't signed in to Gmail yet.`,
+      `Sign in on the Connections page (${appUrl()}/app/connections), then save the trigger again.`,
+    )
+  }
+  if (signedIn.length > 1) {
+    throw invalid('There is more than one Gmail connection to listen to.', `Pass gmail.connection: one of ${signedIn.map((s) => `"${s.conn.slug}"`).join(', ')}.`)
+  }
+  return signedIn[0]!
+}
+
+/**
+ * Gmail as the person (or team sign-in) behind a mailbox, outside any request:
+ * Gmail triggers run on the cron tick and on Gmail's push. Null deps: nobody is
+ * signed in there anymore.
+ */
+export async function gmailAccess(connectionId: string, key: string) {
+  const [conn] = await getDb().select().from(connection).where(eq(connection.id, connectionId))
+  if (!conn || conn.type !== 'gmail') return null
+  // A mailbox keyed for the other credential mode was left over from before the connection changed.
+  if ((conn.credentialMode === 'per_user') !== (key !== '')) return { conn, deps: null, email: null }
+  const { data } = await loadCredential(conn, key)
+  if (!data.google?.accessToken) return { conn, deps: null, email: null }
+  const deps: GmailDeps = { token: (fresh) => googleToken(conn, key, fresh), reconnectHint: reauthHint(conn), email: data.google.email }
+  return { conn, deps, email: data.google.email?.toLowerCase() ?? null }
+}
+
+/** Whether someone may still use a connection: a Gmail trigger stops reading a mailbox for whoever lost access to it. */
+export async function mayStillUse(connectionId: string, userId: string) {
+  const [conn] = await getDb().select().from(connection).where(eq(connection.id, connectionId))
+  if (!conn) return false
+  const [m] = await getDb()
+    .select({ role: member.role })
+    .from(member)
+    .where(and(eq(member.workspaceId, conn.workspaceId), eq(member.userId, userId)))
+  if (!m) return false
+  const access = await accessSets([conn.id])
+  return canUseConnection({ role: m.role, userId } as Actor, conn, access.get(conn.id) ?? new Set())
+}
+
+/** A connection's slug and name, for showing a Gmail trigger. */
+export async function connectionLabel(connectionId: string) {
+  const [c] = await getDb().select({ slug: connection.slug, name: connection.name }).from(connection).where(eq(connection.id, connectionId))
+  return c ?? null
 }
 
 export type ConnectionInput = {
@@ -391,6 +513,8 @@ export type ConnectionInput = {
   toolAllowlist?: string[] | null
   readOnlyTools?: string[] | null
   instructions?: string
+  /** Gmail only: the Pub/Sub topic Gmail announces new mail on. null removes it. */
+  pushTopic?: string | null
 }
 
 async function requireConn(actor: Actor, idOrSlug: string) {
@@ -575,7 +699,17 @@ export async function updateConnection(actor: Actor, idOrSlug: string, input: Co
   if (input.oauthClientId) {
     set.oauthClient = await encryptJson({ clientId: input.oauthClientId, clientSecret: input.oauthClientSecret })
   }
+  if (input.pushTopic !== undefined) {
+    if (conn.type !== 'gmail') throw invalid('Only a Gmail connection takes a push topic.')
+    requireRole(actor, 'admin', "set where Gmail announces new mail")
+    set.pushTopic = input.pushTopic === null || !input.pushTopic.trim() ? null : parsePushTopic(input.pushTopic)
+  }
   await db.update(connection).set(set).where(eq(connection.id, conn.id))
+  if (set.pushTopic !== undefined && set.pushTopic !== conn.pushTopic) {
+    // Every mailbox on it gets a new watch (or loses it) on the next cron tick.
+    const { rewatchConnection } = await import('./gmail-trigger')
+    await rewatchConnection(conn.id)
+  }
   if (input.allowedUsers !== undefined) {
     const ids = await resolveUserIds(actor, input.allowedUsers)
     await db.delete(connectionAccess).where(eq(connectionAccess.connectionId, conn.id))

@@ -640,7 +640,7 @@ Who: members and admins.
 
 ### `connection_update`
 
-Change a connection: rotate its token, rename it, limit which tools are exposed (toolAllowlist), mark tools read-only for viewers, set agent instructions, or (admins) restrict who can use it.
+Change a connection: rotate its token, rename it, limit which tools are exposed (toolAllowlist), mark tools read-only for viewers, set agent instructions, (admins) restrict who can use it, or (admins, Gmail) set the Pub/Sub topic that makes Gmail triggers hear about new mail within seconds.
 
 Who: members and admins.
 
@@ -659,6 +659,7 @@ Who: members and admins.
 | `minRole` | "admin" \| "member" \| "viewer" |  |  |
 | `accessMode` | "all" \| "restricted" |  |  |
 | `allowedUsers` | string[] |  | Emails or user ids allowed when accessMode is restricted. |
+| `pushTopic` | string \| null |  | Gmail connections, admins only: the Pub/Sub topic Gmail announces new mail on, as projects/<project id>/topics/<topic>, in the Google Cloud project that owns the OAuth client. Set up the topic and its push subscription first (the result and connections_list give the pushUrl; see the brainspace-connections skill). Without it, Gmail triggers check every minute. null removes it. |
 
 ### `connection_authorize`
 
@@ -863,7 +864,7 @@ Who: members and admins.
 
 ### `flow_trigger_set`
 
-Create or update a trigger: a schedule (cron + IANA timezone, at most every 15 minutes), a webhook (set verify to check its sender's signature, and oneAtATime for a sender that fires in bursts), a Slack trigger (kind "slack": runs on the Slack messages and button clicks of the person it runs as, who must have connected their Slack account, see slack_account), or a saved manual run. A trigger holds input values and destinations. A new one runs as you, with your access. Updating a trigger that runs as a teammate (pass its id) leaves it running as them and logs your change; runAsMe: true takes it over. When a teammate edits a team flow, the next run uses their version and you get an email. Confirm the schedule and destinations with the user first.
+Create or update a trigger: a schedule (cron + IANA timezone, at most every 15 minutes), a webhook (set verify to check its sender's signature, and oneAtATime for a sender that fires in bursts), a Slack trigger (kind "slack": runs on the Slack messages and button clicks of the person it runs as, who must have connected their Slack account, see slack_account), a Gmail trigger (kind "gmail": one run per new email in the mailbox of the person it runs as, who must have signed in to a Gmail connection), or a saved manual run. A trigger holds input values and destinations. A new one runs as you, with your access. Updating a trigger that runs as a teammate (pass its id) leaves it running as them and logs your change; runAsMe: true takes it over. When a teammate edits a team flow, the next run uses their version and you get an email. Confirm the schedule and destinations with the user first.
 
 Who: members and admins.
 
@@ -871,7 +872,7 @@ Who: members and admins.
 | --- | --- | --- | --- |
 | `flow` | string | yes | Flow name (e.g. "competitor-digest"), id, or folder path like /team/flows/competitor-digest. |
 | `id` | string |  | Trigger id to update. Omit to create. |
-| `kind` | "schedule" \| "webhook" \| "slack" \| "manual" |  |  |
+| `kind` | "schedule" \| "webhook" \| "slack" \| "gmail" \| "manual" |  |  |
 | `name` | string |  |  |
 | `cron` | string |  | Five fields, e.g. "0 9 * * 1-5" = weekdays 09:00. |
 | `timezone` | string |  | IANA name, e.g. America/New_York. Default UTC. |
@@ -880,7 +881,8 @@ Who: members and admins.
 | `enabled` | boolean |  |  |
 | `runAsMe` | boolean |  | Only when updating a trigger that runs as someone else: run it as you from now on, with your access. Leave out to keep it running as them. |
 | `slack` | object |  | Slack triggers only (kind "slack"). The Slack payload arrives as the flow's json input named body: an event_callback for a message, a block_actions payload for a click. Slack signed it and Brainspace checked that, so it needs no verify. Default: { messages: true }. |
-| `oneAtATime` | boolean |  | Webhooks only. true: at most one run of this trigger at a time. A request that comes while its run is going gets a 202 with status "held" and starts one more run when that run ends, with the latest held body; others in that time fold into it. Use it for a sender that fires in bursts and whose flow re-reads the source anyway, like Gmail push through Pub/Sub, so a burst is one or two runs instead of dozens. Default false: every request starts its own run. |
+| `gmail` | object |  | Gmail triggers only (kind "gmail"). Each new email starts one run, at most once, and arrives as the flow's json input named email (which FLOW.md must declare): { id, threadId, from, to, cc, replyToAddress, date, subject, text, attachments, labels, link, messageIdHeader }. Mail the person sends, drafts, spam and trash never start one, and mail from before the trigger was on doesn't count. Runs start within seconds when the connection has a push topic, otherwise within a minute. The flow must be private or shared with certain people, since every run keeps its email. Reply with the gmail connection's create_draft (replyTo: email.id). flow_trigger_run runs it on the newest matching email, to try it. |
+| `oneAtATime` | boolean |  | Webhooks only. true: at most one run of this trigger at a time. A request that comes while its run is going gets a 202 with status "held" and starts one more run when that run ends, with the latest held body; others in that time fold into it. Use it for a sender that fires in bursts and whose flow re-reads the source anyway, so a burst is one or two runs instead of dozens. For new email, use a Gmail trigger instead. Default false: every request starts its own run. |
 | `verify` | any |  | Webhooks only: check that each request really comes from the service, using its signing secret. Without it anyone who has the URL can start a run with any body, so set it whenever the sender signs its requests. Save the secret first with hosts: [] (it is never sent anywhere); it is looked up as the person the trigger runs as, so use a team secret for a trigger that runs as a teammate. A request that fails gets a 401, starts nothing, and shows as the trigger's last status. null turns the check off. |
 
 ### `flow_triggers_list`

@@ -406,7 +406,7 @@ export const TIMEZONES = (() => {
 
 export type TriggerData = {
   id: string
-  kind: 'manual' | 'schedule' | 'webhook' | 'slack'
+  kind: 'manual' | 'schedule' | 'webhook' | 'slack' | 'gmail'
   name: string
   cron: string | null
   timezone: string | null
@@ -415,6 +415,7 @@ export type TriggerData = {
   enabled: boolean
   verify?: WebhookCheck | null
   slack?: { messages?: boolean; actions?: string[] } | null
+  gmail?: { label: string; promotions: boolean; connection?: string | null; mailbox?: string | null; hears?: string; error?: string | null } | null
   oneAtATime?: boolean
   mine?: boolean
   runAs?: { id: string; name: string }
@@ -463,6 +464,8 @@ export function TriggerDialog({
   const [oneAtATime, setOneAtATime] = useState(false)
   const [slackMessages, setSlackMessages] = useState(true)
   const [slackActions, setSlackActions] = useState('')
+  const [gmailLabel, setGmailLabel] = useState('INBOX')
+  const [gmailPromotions, setGmailPromotions] = useState(false)
   const [takeOver, setTakeOver] = useState(false)
   const theirs = !!trigger && trigger.mine === false
   const [busy, setBusy] = useState(false)
@@ -483,6 +486,8 @@ export function TriggerDialog({
     setOneAtATime(!!trigger?.oneAtATime)
     setSlackMessages(trigger?.slack ? !!trigger.slack.messages : true)
     setSlackActions((trigger?.slack?.actions ?? []).join(', '))
+    setGmailLabel(trigger?.gmail?.label ?? 'INBOX')
+    setGmailPromotions(!!trigger?.gmail?.promotions)
     setTakeOver(false)
     setHookUrl(null)
   }, [open, trigger, initialKind])
@@ -509,6 +514,7 @@ export function TriggerDialog({
           verify: kind === 'webhook' ? check : undefined,
           oneAtATime: kind === 'webhook' ? oneAtATime : undefined,
           slack: kind === 'slack' ? { messages: slackMessages, actions: slackActions.split(',').map((a) => a.trim()).filter(Boolean) } : undefined,
+          gmail: kind === 'gmail' ? { label: gmailLabel.trim() || 'INBOX', promotions: gmailPromotions } : undefined,
           runAsMe: theirs && takeOver ? true : undefined,
         },
       })
@@ -553,12 +559,13 @@ export function TriggerDialog({
     >
       <div className="space-y-5">
         {!trigger && (
-          <div className="grid grid-cols-4 gap-1 rounded-lg bg-wash p-1 text-[13px]">
+          <div className="grid grid-cols-5 gap-1 rounded-lg bg-wash p-1 text-[13px]">
             {(
               [
                 ['schedule', 'On a schedule'],
                 ['webhook', 'From a webhook'],
                 ['slack', 'From my Slack'],
+                ['gmail', 'From my Gmail'],
                 ['manual', 'Saved preset'],
               ] as const
             ).map(([k, l]) => (
@@ -574,7 +581,7 @@ export function TriggerDialog({
           </div>
         )}
         <Field label="Name (optional)">
-          <Input value={name} onChange={(e) => setName(e.target.value)} placeholder={kind === 'schedule' ? 'Weekly digest for the growth team' : kind === 'webhook' ? 'From our meeting recorder' : kind === 'slack' ? 'Messages in customer channels' : 'Acme account'} />
+          <Input value={name} onChange={(e) => setName(e.target.value)} placeholder={kind === 'schedule' ? 'Weekly digest for the growth team' : kind === 'webhook' ? 'From our meeting recorder' : kind === 'slack' ? 'Messages in customer channels' : kind === 'gmail' ? 'Draft replies to new email' : 'Acme account'} />
         </Field>
         {kind === 'schedule' && (
           <div className="space-y-2">
@@ -629,6 +636,27 @@ export function TriggerDialog({
             </Field>
           </div>
         )}
+        {kind === 'gmail' && (
+          <div className="space-y-3">
+            <div className="flex items-start gap-2 rounded-md bg-paper px-3 py-2.5 text-[13px] text-ink-2">
+              <Mail className="mt-0.5 size-4 shrink-0 text-ink-3" />
+              <p>
+                Runs on your own Gmail, signed in under{' '}
+                <a className="underline" href="/app/connections" target="_blank" rel="noreferrer">
+                  Connections
+                </a>
+                . Each new email starts one run and arrives as the flow's <span className="font-mono text-[12.5px]">email</span> input. Mail you send, drafts and spam never start one.
+              </p>
+            </div>
+            <Field label="Label" hint="INBOX for all new mail, or the name of one of your Gmail labels. With a label, adding it to an older email starts a run too.">
+              <Input className="font-mono text-[12.5px]" value={gmailLabel} onChange={(e) => setGmailLabel(e.target.value)} placeholder="INBOX" />
+            </Field>
+            <label className="flex items-center gap-2 text-[13.5px]">
+              <input type="checkbox" checked={gmailPromotions} onChange={(e) => setGmailPromotions(e.target.checked)} />
+              Also emails in Promotions and Social
+            </label>
+          </div>
+        )}
         {kind === 'webhook' && (
           <div>
             <div className="mb-2 text-[13px] font-medium text-ink-2">Check who is calling</div>
@@ -674,7 +702,7 @@ export function TriggerDialog({
               <span>
                 One run at a time
                 <span className="block text-[12px] text-ink-3">
-                  Requests that come while a run is going wait, and start one more run when it ends. For senders that fire in bursts, like Gmail.
+                  Requests that come while a run is going wait, and start one more run when it ends. For senders that fire in bursts.
                 </span>
               </span>
             </label>
@@ -682,7 +710,7 @@ export function TriggerDialog({
         )}
         <div>
           <div className="mb-2 text-[13px] font-medium text-ink-2">Inputs</div>
-          <InputsForm specs={flow.inputs} values={values} onChange={setValues} />
+          <InputsForm specs={kind === 'gmail' ? Object.fromEntries(Object.entries(flow.inputs).filter(([k]) => k !== 'email')) : flow.inputs} values={values} onChange={setValues} />
           {kind === 'webhook' && <p className="mt-2 text-[12px] text-ink-3">These are defaults. The webhook's JSON body overrides them.</p>}
         </div>
         <div>

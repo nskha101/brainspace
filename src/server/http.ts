@@ -248,6 +248,22 @@ export async function handleRaw(req: Request): Promise<Response | undefined> {
       if (form) return new Response('', { status: 200 })
       return json(started, 202)
     }
+    const gmailPush = p.match(/^\/api\/gmail\/push\/([A-Za-z0-9_.-]+)$/)
+    if (gmailPush) {
+      if (req.method !== 'POST') return json({ error: 'Google Pub/Sub posts Gmail changes here.' }, 405)
+      const { verifyGmailPushToken } = await import('./services/connections')
+      const connectionId = await verifyGmailPushToken(gmailPush[1]!)
+      if (!connectionId) return json({ error: 'not_found' }, 404)
+      let body: unknown = null
+      try {
+        body = await req.json()
+      } catch {}
+      // Answered once the check is done, so it isn't cut off as background work can be. Pub/Sub sends it again if this
+      // fails or takes too long, which is harmless: each email starts a trigger once. A missed one is caught by the cron tick.
+      const { handleGmailPush } = await import('./services/gmail-trigger')
+      await handleGmailPush(connectionId, body)
+      return new Response(null, { status: 204 })
+    }
     const botHook = p.match(/^\/api\/bots\/hook\/(bbh_[A-Za-z0-9_-]+)$/)
     if (botHook) {
       if (req.method !== 'POST') return json({ error: 'POST an event (JSON or text) to this URL to wake the bot.' }, 405)
