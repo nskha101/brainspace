@@ -819,6 +819,8 @@ export const botRun = sqliteTable(
     error: text('error'),
     steps: integer('steps').notNull().default(0),
     tokens: integer('tokens').notNull().default(0),
+    /** Of `tokens`, the input the provider read from its prompt cache. */
+    cachedTokens: integer('cached_tokens').notNull().default(0),
     startedAt: integer('started_at', { mode: 'timestamp_ms' }),
     finishedAt: integer('finished_at', { mode: 'timestamp_ms' }),
     createdAt: ts('created_at'),

@@ -451,6 +451,8 @@ function runInfo(actor: Actor, r: BotRunRow, people: Map<string, string>) {
     error: open ? r.error : null,
     steps: r.steps,
     tokens: r.tokens,
+    /** Of those, input the provider read from its prompt cache, at a fraction of the price. */
+    cachedTokens: r.cachedTokens,
     createdAt: r.createdAt.getTime(),
     startedAt: r.startedAt?.getTime() ?? null,
     finishedAt: r.finishedAt?.getTime() ?? null,
@@ -847,8 +849,11 @@ export async function addEvent(
   notify(b, 'bot_run_event')
 }
 
-export async function addUsage(runId: string, tokens: number) {
-  await getDb().update(botRun).set({ steps: sql`${botRun.steps} + 1`, tokens: sql`${botRun.tokens} + ${tokens}` }).where(eq(botRun.id, runId))
+export async function addUsage(runId: string, tokens: number, cachedTokens = 0) {
+  await getDb()
+    .update(botRun)
+    .set({ steps: sql`${botRun.steps} + 1`, tokens: sql`${botRun.tokens} + ${tokens}`, cachedTokens: sql`${botRun.cachedTokens} + ${cachedTokens}` })
+    .where(eq(botRun.id, runId))
 }
 
 export async function runStatus(runId: string) {

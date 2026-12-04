@@ -94,6 +94,8 @@ export async function chat(
     // idle limit and comes back as HTTP 524 with nothing in it.
     stream: true,
     stream_options: { include_usage: true },
+    // Anthropic models only cache a prompt when it carries cache markers. The gateway adds them; other providers cache by themselves.
+    providerOptions: { gateway: { caching: 'auto' } },
   }
   if (opts.schema) {
     body.response_format = { type: 'json_schema', json_schema: { name: 'result', strict: true, schema: opts.schema } }
@@ -283,7 +285,7 @@ export type ToolSpec = { name: string; description: string; parameters: Record<s
 export async function chatTools(
   workspaceId: string,
   opts: { model?: string | null; messages: ToolMessage[]; tools: ToolSpec[]; maxTokens?: number },
-): Promise<{ text: string; calls: ToolCall[]; model: string; tokens: number }> {
+): Promise<{ text: string; calls: ToolCall[]; model: string; tokens: number; cachedTokens: number }> {
   const s = await aiSettings(workspaceId)
   if (!s.key) {
     throw new AppError('invalid', 'AI is not set up for this workspace.', {
@@ -299,12 +301,16 @@ export async function chatTools(
       messages: opts.messages,
       ...(opts.tools.length ? { tools: opts.tools.map((t) => ({ type: 'function', function: t })), tool_choice: 'auto' } : {}),
       ...(opts.maxTokens ? { max_tokens: opts.maxTokens } : {}),
+      // Each turn of a bot run resends the run so far with a little more on the end. Cached, that prefix
+      // costs a fraction of fresh input. Anthropic models need the cache markers the gateway adds here;
+      // Google, OpenAI and DeepSeek cache by themselves.
+      providerOptions: { gateway: { caching: 'auto' } },
     }),
     signal: AbortSignal.timeout(5 * 60_000),
   })
   const data = (await res.json().catch(() => ({}))) as {
     choices?: { message?: { content?: string | null; tool_calls?: { id: string; function?: { name?: string; arguments?: string } }[] } }[]
-    usage?: { total_tokens?: number }
+    usage?: { total_tokens?: number; prompt_tokens_details?: { cached_tokens?: number } }
     error?: { message?: string } | string
   }
   if (!res.ok) {
@@ -319,5 +325,6 @@ export async function chatTools(
     calls: (m?.tool_calls ?? []).filter((c) => c.function?.name).map((c, i) => ({ id: c.id || `call_${i}`, name: c.function!.name!, arguments: c.function!.arguments || '{}' })),
     model,
     tokens: data.usage?.total_tokens ?? 0,
+    cachedTokens: data.usage?.prompt_tokens_details?.cached_tokens ?? 0,
   }
 }
