@@ -189,7 +189,7 @@ export const FLOW_TOOLS: ToolDef[] = [
         })
         .optional()
         .describe(
-          'Gmail triggers only (kind "gmail"). Each new email starts one run, at most once, and arrives as the flow\'s json input named email (which FLOW.md must declare): { id, threadId, from, to, cc, replyToAddress, date, subject, text, attachments, labels, link, messageIdHeader }. Mail the person sends, drafts, spam and trash never start one, and mail from before the trigger was on doesn\'t count. Runs start within seconds when the connection has a push topic, otherwise within a minute. The flow must be private or shared with certain people, since every run keeps its email. Reply with the gmail connection\'s create_draft (replyTo: email.id). flow_trigger_run runs it on the newest matching email, to try it.',
+          'Gmail triggers only (kind "gmail"). Each new email starts one run, at most once, and arrives as the flow\'s json input named email (which FLOW.md must declare): { id, threadId, from, to, cc, replyToAddress, date, subject, text, attachments, labels, link, messageIdHeader, automated (true for mailing lists, bulk mail and auto-replies) }. Mail the person sends, drafts, spam and trash never start one, and mail from before the trigger was on doesn\'t count. Runs start within seconds when the connection has a push topic, otherwise within a minute. The flow must be private or shared with certain people, since every run keeps its email. Reply with the gmail connection\'s create_draft (replyTo: email.id). flow_trigger_run runs it on the newest matching email, to try it.',
         ),
       oneAtATime: z
         .boolean()

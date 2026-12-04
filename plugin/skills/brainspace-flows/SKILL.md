@@ -305,7 +305,7 @@ A Gmail trigger starts one run for each new email in a mailbox. The person it ru
 { "flow": "email-replies", "kind": "gmail", "gmail": { "label": "INBOX" } }
 ```
 
-- FLOW.md declares a json input named `email`, which the email arrives in: `id`, `threadId`, `from`, `to`, `cc`, `replyToAddress`, `date`, `subject`, `text` (HTML mail as plain text), `attachments` (names and sizes), `labels`, `link` (opens it in Gmail) and `messageIdHeader`.
+- FLOW.md declares a json input named `email`, which the email arrives in: `id`, `threadId`, `from`, `to`, `cc`, `replyToAddress`, `date`, `subject`, `text` (HTML mail as plain text), `attachments` (names and sizes), `labels`, `link` (opens it in Gmail), `messageIdHeader` and `automated` (true for mailing lists, bulk mail and auto-replies).
 - `label` is `INBOX` (the default) for all new mail, `STARRED`, `IMPORTANT`, or the name of one of the person's labels. With anything but `INBOX`, putting the label on an older email starts a run too, so "star an email and the flow drafts a reply" works.
 - Mail the person sends, drafts, spam and trash never start a run. Promotions and Social don't either, unless `promotions: true`. Mail from before the trigger was turned on doesn't count.
 - Each email starts the trigger once, however often Gmail mentions it. A trigger has at most three runs going at once, and newer mail waits for them.

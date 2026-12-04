@@ -827,7 +827,14 @@ export async function gmailMessageForTrigger(deps: GmailDeps, messageId: string)
     messageIdHeader: header(m.payload, 'Message-ID') ?? header(m.payload, 'Message-Id'),
     snippet: typeof m.snippet === 'string' ? m.snippet : undefined,
     link: threadLink(c, String(m.threadId ?? messageId)),
+    automated: isAutomated(m.payload),
   }
+}
+
+/** Mailing lists, bulk mail and auto-replies, by the headers they carry. */
+export function isAutomated(payload: Obj | undefined) {
+  const auto = (header(payload, 'Auto-Submitted') ?? '').toLowerCase()
+  return !!header(payload, 'List-Unsubscribe') || !!header(payload, 'List-Id') || /bulk|list|junk/i.test(header(payload, 'Precedence') ?? '') || (!!auto && auto !== 'no')
 }
 
 // A Map, so a tool name like "constructor" can't reach Object.prototype.
