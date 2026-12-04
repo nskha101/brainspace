@@ -54,6 +54,7 @@ import {
   runDriveTool,
   type GoogleTokens,
 } from './gdrive'
+import { GMAIL_SCOPES, gmailAccount, gmailFailure, gmailToolDefs, runGmailTool } from './gmail'
 import {
   contextDevAuthorizeUrl,
   exchangeContextDevCode,
@@ -77,7 +78,7 @@ type CredentialData = {
   /** Who started a pending Slack install, and when. Only they can finish it, within an hour. */
   slackInstallBy?: string
   slackInstallAt?: number
-  /** Google Drive: the tokens, and whose Drive they open. */
+  /** Google Drive and Gmail: the tokens, and whose account they open. */
   google?: GoogleTokens & { email?: string; name?: string }
   /** Who started a pending Google sign-in, and when. Only they can finish it, within an hour. */
   googleAuthBy?: string
@@ -371,7 +372,7 @@ export type ConnectionInput = {
   name?: string
   slug?: string
   presetId?: string
-  type?: 'mcp' | 'http' | 'slack' | 'gdrive'
+  type?: 'mcp' | 'http' | 'slack' | 'gdrive' | 'gmail'
   url?: string
   authType?: ConnectionAuth
   credentialMode?: 'shared' | 'per_user'
@@ -447,8 +448,19 @@ export async function addConnection(actor: Actor, input: ConnectionInput) {
   if (dupe) throw new AppError('conflict', `A connection with slug "${slug}" already exists.`, { hint: 'Pick another slug or update the existing one.' })
 
   const id = newId('conn')
-  const oauthClient =
+  let oauthClient =
     input.oauthClientId ? await encryptJson({ clientId: input.oauthClientId, clientSecret: input.oauthClientSecret }) : null
+  // Gmail and Drive sign in through the same kind of Google OAuth client, so a
+  // workspace that already brought one for the other doesn't paste it twice.
+  let borrowedClient = false
+  if (!oauthClient && isGoogleType(type) && authType === 'oauth') {
+    const rows = await db.select().from(connection).where(eq(connection.workspaceId, actor.workspaceId))
+    const other = rows.find((c) => isGoogleType(c.type) && c.oauthClient)
+    if (other) {
+      oauthClient = other.oauthClient
+      borrowedClient = true
+    }
+  }
   if (authType === 'oauth' && preset?.needsOAuthClient && !oauthClient) {
     throw invalid(`${preset.name} needs a pre-registered OAuth app.`, `${preset.setup} Redirect URL: ${callbackUrl()}`)
   }
@@ -466,8 +478,9 @@ export async function addConnection(actor: Actor, input: ConnectionInput) {
     }
   }
   if (preset?.id === 'context-dev' && authType === 'oauth' && !(await contextDevClient(oauthClient))) throw contextDevAppMissing()
-  if (type === 'gdrive' && (authType !== 'oauth' || !oauthClient || !input.oauthClientSecret)) {
-    throw invalid('Google Drive needs the client ID and secret of a Google OAuth client.', `${presetById('google-drive')?.setup ?? ''} Redirect URL: ${callbackUrl()}`.trim())
+  if (isGoogleType(type) && (authType !== 'oauth' || !oauthClient || (!borrowedClient && !input.oauthClientSecret))) {
+    const p = presetById(type === 'gmail' ? 'gmail' : 'google-drive')
+    throw invalid(`${p?.name ?? 'Google'} needs the client ID and secret of a Google OAuth client.`, `${p?.setup ?? ''} Redirect URL: ${callbackUrl()}`.trim())
   }
   await db.insert(connection).values({
     id,
@@ -480,7 +493,7 @@ export async function addConnection(actor: Actor, input: ConnectionInput) {
     authType,
     credentialMode: type === 'slack' ? 'shared' : (input.credentialMode ?? preset?.credentialMode ?? 'shared'),
     oauthClient,
-    oauthScope: input.oauthScope ?? preset?.oauthScope ?? (type === 'gdrive' ? DRIVE_SCOPES.join(' ') : null),
+    oauthScope: input.oauthScope ?? preset?.oauthScope ?? (type === 'gdrive' ? DRIVE_SCOPES.join(' ') : type === 'gmail' ? GMAIL_SCOPES.join(' ') : null),
     minRole: input.minRole ?? 'viewer',
     accessMode: input.accessMode ?? 'all',
     exposeTools: input.exposeTools ?? true,
@@ -620,7 +633,7 @@ export async function startOAuth(actor: Actor, connOrId: ConnRow | string) {
   // Signing in a shared connection replaces the account everyone uses.
   if (conn.credentialMode === 'shared') await requireCredentialEditor(actor, conn)
   if (conn.type === 'slack') return startSlackInstall(actor, conn)
-  if (conn.type === 'gdrive') return startGoogleAuth(actor, conn)
+  if (isGoogleType(conn.type)) return startGoogleAuth(actor, conn)
   if (canSignInWithContextDev(conn)) return startContextDevAuth(actor, conn)
   if (conn.authType !== 'oauth') throw invalid(`${conn.name} doesn't use OAuth.`)
   if (conn.credentialMode === 'shared') requireRole(actor, 'member', 'authorize shared connections')
@@ -651,7 +664,7 @@ export async function finishOAuth(state: string, code: string, opts: { userId?: 
   const [conn] = await db.select().from(connection).where(eq(connection.id, cred.connectionId))
   if (!conn) throw notFound('Connection')
   if (conn.type === 'slack') return finishSlackInstall(conn, cred.data, code, opts.userId)
-  if (conn.type === 'gdrive') return finishGoogleAuth(conn, cred, code, opts.userId)
+  if (isGoogleType(conn.type)) return finishGoogleAuth(conn, cred, code, opts.userId)
   if (canSignInWithContextDev(conn)) return finishContextDevAuth(conn, cred, code, opts.userId)
   const provider = await makeProvider(conn, cred.userId)
   await mcpAuth(provider, { serverUrl: conn.url, authorizationCode: code, iss: opts.iss, scope: conn.oauthScope ?? undefined })
@@ -794,9 +807,19 @@ async function callSlack(actor: Actor, conn: ConnRow, tool: string, args: Record
 }
 
 // ---------------------------------------------------------------------------
-// Google Drive: a built-in connection on the Drive REST API (./gdrive.ts),
-// signed in with a Google OAuth client the workspace brings. Google's own
-// Drive MCP server is gated behind a developer preview, so we don't use it.
+// Google Drive and Gmail: built-in connections on Google's REST APIs
+// (./gdrive.ts, ./gmail.ts), signed in with a Google OAuth client the workspace
+// brings. Google's own MCP servers are gated behind a developer preview, so we
+// don't use them.
+
+function isGoogleType(type: string): type is 'gdrive' | 'gmail' {
+  return type === 'gdrive' || type === 'gmail'
+}
+
+/** What a Google connection opens, for messages: "Google Drive" or "Gmail". */
+function googleProduct(conn: ConnRow) {
+  return conn.type === 'gmail' ? 'Gmail' : 'Google Drive'
+}
 
 async function googleClient(conn: ConnRow) {
   const c = await staticClientFor(conn)
@@ -807,7 +830,7 @@ async function googleClient(conn: ConnRow) {
 }
 
 async function startGoogleAuth(actor: Actor, conn: ConnRow) {
-  if (conn.credentialMode === 'shared') requireRole(actor, 'member', "connect the team's Google Drive")
+  if (conn.credentialMode === 'shared') requireRole(actor, 'member', `connect the team's ${googleProduct(conn)}`)
   const client = await googleClient(conn)
   const key = credentialKey(conn, actor.userId)
   const state = randomToken(24)
@@ -819,10 +842,11 @@ async function startGoogleAuth(actor: Actor, conn: ConnRow) {
 
 async function finishGoogleAuth(conn: ConnRow, cred: typeof connectionCredential.$inferSelect, code: string, userId: string | undefined) {
   // Tie the sign-in to the browser that started it, so a link can't be passed to
-  // someone else to put their Drive behind this connection.
+  // someone else to put their Drive or mailbox behind this connection.
   const pending = (await decryptJson<CredentialData>(cred.data)) ?? {}
+  const product = googleProduct(conn)
   if (!userId || userId !== pending.googleAuthBy) {
-    throw forbidden('Finish connecting Google Drive in the browser where you started, signed in to Brainspace as the same person.')
+    throw forbidden(`Finish connecting ${product} in the browser where you started, signed in to Brainspace as the same person.`)
   }
   if (!pending.googleAuthAt || Date.now() - pending.googleAuthAt > 60 * 60 * 1000) {
     throw invalid('This Google sign-in link expired. Start again from Connections.')
@@ -833,34 +857,50 @@ async function finishGoogleAuth(conn: ConnRow, cred: typeof connectionCredential
     .where(and(eq(member.workspaceId, conn.workspaceId), eq(member.userId, userId)))
   if (!m) throw forbidden("You're no longer a member of this Brainspace workspace.")
   if (conn.credentialMode === 'shared' && ROLE_RANK[m.role] < ROLE_RANK.member) {
-    throw forbidden("Only members and admins can connect the team's Google Drive.")
+    throw forbidden(`Only members and admins can connect the team's ${product}.`)
   }
   const client = await googleClient(conn)
-  const tokens = await exchangeGoogleCode(client, code, callbackUrl())
-  if (!tokens.scope?.includes('drive.readonly') && !/auth\/drive(\s|$)/.test(tokens.scope ?? '')) {
-    throw invalid("Google didn't give Brainspace read access to Drive.", 'Connect again and leave "See and download all your Google Drive files" ticked.')
+  const tokens = await exchangeGoogleCode(client, code, callbackUrl(), fetch, product)
+  let account: { email?: string; name?: string }
+  if (conn.type === 'gmail') {
+    // Google lets people untick permissions one by one. Without reading there's nothing to do, and
+    // without compose every draft would fail later, so both have to be there.
+    const granted = tokens.scope ?? ''
+    const reads = /auth\/gmail\.(readonly|modify)(\s|$)/.test(granted) || /mail\.google\.com\/(\s|$)/.test(granted)
+    const drafts = /auth\/gmail\.(compose|modify)(\s|$)/.test(granted) || /mail\.google\.com\/(\s|$)/.test(granted)
+    if (!reads || !drafts) {
+      throw invalid("Google didn't give Brainspace access to read mail and write drafts.", "Connect again and leave both Gmail permissions ticked on Google's consent screen.")
+    }
+    account = await gmailAccount(tokens.accessToken).catch((err) => {
+      throw gmailFailure(err, reauthHint(conn))
+    })
+  } else {
+    if (!tokens.scope?.includes('drive.readonly') && !/auth\/drive(\s|$)/.test(tokens.scope ?? '')) {
+      throw invalid("Google didn't give Brainspace read access to Drive.", 'Connect again and leave "See and download all your Google Drive files" ticked.')
+    }
+    account = await driveAccount(tokens.accessToken).catch((err) => {
+      throw driveFailure(err, reauthHint(conn))
+    })
   }
-  const account = await driveAccount(tokens.accessToken).catch((err) => {
-    throw driveFailure(err, reauthHint(conn))
-  })
   const google = { ...tokens, refreshToken: tokens.refreshToken ?? pending.google?.refreshToken, ...account }
   await saveCredential(conn, cred.userId, { google }, null)
   await markStatus(conn, 'active', null)
   return { connectionId: conn.id, workspaceId: conn.workspaceId, name: account.email ? `${conn.name} (${account.email})` : conn.name }
 }
 
-/** A working access token for this person's (or the team's) Drive, renewed when it's about to expire. */
+/** A working access token for this person's (or the team's) Drive or Gmail, renewed when it's about to expire. */
 async function googleToken(conn: ConnRow, key: string, fresh = false) {
   const { data } = await loadCredential(conn, key)
   const g = data.google
+  const product = googleProduct(conn)
   if (!g?.accessToken) {
-    throw new AppError('unauthorized', conn.credentialMode === 'per_user' ? `You haven't connected your Google Drive yet.` : `${conn.name} isn't signed in to Google yet.`, {
+    throw new AppError('unauthorized', conn.credentialMode === 'per_user' ? `You haven't connected your ${product} yet.` : `${conn.name} isn't signed in to Google yet.`, {
       hint: reauthHint(conn),
     })
   }
   if (!fresh && g.expiresAt - Date.now() > 60_000) return g.accessToken
-  if (!g.refreshToken) throw new AppError('unauthorized', 'The Google Drive sign-in expired.', { hint: reauthHint(conn) })
-  const next = await refreshGoogleToken(await googleClient(conn), g.refreshToken, reauthHint(conn))
+  if (!g.refreshToken) throw new AppError('unauthorized', `The ${product} sign-in expired.`, { hint: reauthHint(conn) })
+  const next = await refreshGoogleToken(await googleClient(conn), g.refreshToken, reauthHint(conn), fetch, product)
   await saveCredential(conn, key, { ...data, google: { ...g, ...next } })
   return next.accessToken
 }
@@ -874,6 +914,23 @@ async function callDrive(actor: Actor, conn: ConnRow, tool: string, args: Record
       token: (fresh) => googleToken(conn, key, fresh),
       reconnectHint: reauthHint(conn),
       readFile: (p) => files.readBytes(actor, p),
+      parse: (bytes, ext, mime) => parseBytes(actor.workspaceId, bytes, ext, mime),
+    },
+    tool,
+    args,
+  )
+  return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }], structuredContent: result }
+}
+
+async function callGmail(actor: Actor, conn: ConnRow, tool: string, args: Record<string, unknown>): Promise<CallResult> {
+  const key = credentialKey(conn, actor.userId)
+  const { parseBytes } = await import('./extract')
+  const { data } = await loadCredential(conn, key)
+  const result = await runGmailTool(
+    {
+      token: (fresh) => googleToken(conn, key, fresh),
+      reconnectHint: reauthHint(conn),
+      email: data.google?.email,
       parse: (bytes, ext, mime) => parseBytes(actor.workspaceId, bytes, ext, mime),
     },
     tool,
@@ -1004,6 +1061,7 @@ function builtinTools(conn: ConnRow): CachedTool[] | null {
   if (conn.type === 'http') return httpTools(conn)
   if (conn.type === 'slack') return slackToolDefs().map((t) => ({ ...t, exposedName: `${conn.slug}${TOOL_SEP}${t.name}` }))
   if (conn.type === 'gdrive') return driveToolDefs().map((t) => ({ ...t, exposedName: `${conn.slug}${TOOL_SEP}${t.name}` }))
+  if (conn.type === 'gmail') return gmailToolDefs().map((t) => ({ ...t, exposedName: `${conn.slug}${TOOL_SEP}${t.name}` }))
   return null
 }
 
@@ -1456,6 +1514,7 @@ export async function callConnectionTool(actor: Actor, idOrSlug: string, toolNam
     if (conn.type === 'http') return await capResult(actor, conn, toolName, await callHttp(conn, args))
     if (conn.type === 'slack') return await capResult(actor, conn, toolName, await callSlack(actor, conn, toolName, args))
     if (conn.type === 'gdrive') return await capResult(actor, conn, toolName, await callDrive(actor, conn, toolName, args))
+    if (conn.type === 'gmail') return await capResult(actor, conn, toolName, await callGmail(actor, conn, toolName, args))
     const key = credentialKey(conn, actor.userId)
     const result = (await withClient(conn, key, (client) =>
       client.callTool({ name: toolName, arguments: args }, { timeout: 120_000 } as never),
@@ -1539,6 +1598,17 @@ export async function testConnection(actor: Actor, idOrSlug: string) {
       return { ok: true, tools: driveToolDefs().length, account: account.email }
     } catch (err) {
       const e = upstreamError(conn, driveFailure(err, reauthHint(conn)))
+      if (e.code === 'unauthorized' && conn.credentialMode === 'shared') await markStatus(conn, 'needs_auth', e.message)
+      throw e
+    }
+  }
+  if (conn.type === 'gmail') {
+    const key = credentialKey(conn, actor.userId)
+    try {
+      const account = await gmailAccount(await googleToken(conn, key, true))
+      return { ok: true, tools: gmailToolDefs().length, account: account.email }
+    } catch (err) {
+      const e = upstreamError(conn, gmailFailure(err, reauthHint(conn)))
       if (e.code === 'unauthorized' && conn.credentialMode === 'shared') await markStatus(conn, 'needs_auth', e.message)
       throw e
     }

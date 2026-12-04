@@ -150,8 +150,8 @@ function toTokens(j: Obj): GoogleTokens {
   }
 }
 
-/** Swap the code from Google's redirect for tokens. */
-export async function exchangeGoogleCode(client: OAuthClient, code: string, redirectUri: string, f: Fetch = fetch) {
+/** Swap the code from Google's redirect for tokens. `product` names what is being connected, for the messages. */
+export async function exchangeGoogleCode(client: OAuthClient, code: string, redirectUri: string, f: Fetch = fetch, product = 'Google Drive') {
   const r = await tokenRequest(client, { grant_type: 'authorization_code', code, redirect_uri: redirectUri }, f)
   if (!r.ok) {
     const why = r.j.error_description || r.j.error || `HTTP ${r.status}`
@@ -160,20 +160,20 @@ export async function exchangeGoogleCode(client: OAuthClient, code: string, redi
         ? 'Check the client ID and secret on the connection, and that the OAuth client is a "Web application".'
         : r.j.error === 'redirect_uri_mismatch'
           ? `Add ${redirectUri} to the OAuth client's authorized redirect URIs.`
-          : 'Start connecting Google Drive again.'
+          : `Start connecting ${product} again.`
     throw new AppError('upstream', `Google didn't finish the sign-in: ${why}.`, { hint })
   }
   return toTokens(r.j)
 }
 
 /** Get a fresh access token. Throws "unauthorized" when Google has revoked the grant. */
-export async function refreshGoogleToken(client: OAuthClient, refreshToken: string, reconnectHint: string, f: Fetch = fetch) {
+export async function refreshGoogleToken(client: OAuthClient, refreshToken: string, reconnectHint: string, f: Fetch = fetch, product = 'Google Drive') {
   const r = await tokenRequest(client, { grant_type: 'refresh_token', refresh_token: refreshToken }, f)
   if (!r.ok) {
     if (r.j.error === 'invalid_grant' || r.j.error === 'invalid_client' || r.j.error === 'unauthorized_client') {
-      throw new AppError('unauthorized', `Google won't renew the Drive sign-in (${r.j.error}). It was revoked, or the OAuth client changed.`, { hint: reconnectHint })
+      throw new AppError('unauthorized', `Google won't renew the ${product} sign-in (${r.j.error}). It was revoked, or the OAuth client changed.`, { hint: reconnectHint })
     }
-    throw new AppError('upstream', `Google couldn't renew the Drive sign-in: ${r.j.error_description || r.j.error || `HTTP ${r.status}`}.`)
+    throw new AppError('upstream', `Google couldn't renew the ${product} sign-in: ${r.j.error_description || r.j.error || `HTTP ${r.status}`}.`)
   }
   return { ...toTokens(r.j), refreshToken: (r.j.refresh_token as string | undefined) ?? refreshToken }
 }

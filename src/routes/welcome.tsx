@@ -287,6 +287,7 @@ function AgentStep({ data, offerSetup, site, setSite }: { data: Data } & SitePro
 const SUGGESTED: { id: string; use: string }[] = [
   { id: 'slack', use: 'Flows and bots post digests, alerts and approval requests to your channels.' },
   { id: 'google-drive', use: 'Agents search and read your Docs, Sheets and PDFs. Each person connects their own Drive.' },
+  { id: 'gmail', use: 'Agents search and read your email and save drafts for you to send. Each person connects their own mailbox.' },
   { id: 'context-dev', use: 'Web search and brand data. Fills in your brand kit from your website and makes uploaded PDFs searchable.' },
   { id: 'notion', use: 'Agents read your existing wiki pages while you move what matters into the brain.' },
   { id: 'linear', use: 'Agents look up and file issues. A bot can tell you each morning what is blocked.' },

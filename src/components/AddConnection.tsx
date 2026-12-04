@@ -197,7 +197,7 @@ export function AddConnection({
           <>
             {preset.needsOAuthClient &&
               preset.fields?.map((f) => (
-                <Field key={f.key} label={f.label}>
+                <Field key={f.key} label={f.label} hint={f.help}>
                   <Input type={f.secret ? 'password' : 'text'} autoComplete="off" value={fields[f.key] ?? ''} placeholder={f.placeholder} onChange={(e) => setFields({ ...fields, [f.key]: e.target.value })} />
                 </Field>
               ))}
