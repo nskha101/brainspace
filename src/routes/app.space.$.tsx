@@ -4,6 +4,7 @@ import { toast } from 'sonner'
 import {
   AppWindow,
   ArrowUpFromLine,
+  Code2,
   Copy,
   Database,
   Loader2,
@@ -47,6 +48,7 @@ import { RouteError, isStaleBuildError } from '../components/RouteError'
 import { DatabaseView, type DbSearch } from '../components/DatabaseView'
 import { ArtifactView } from '../components/ArtifactView'
 import { isArtifactHtml } from '../lib/artifact-frame'
+import { HtmlPreview, MAX_HTML_PREVIEW_BYTES } from '../components/HtmlPreview'
 import { AccessLine, NodeStats, PathCrumbs } from '../components/PathHeader'
 import { Avatar, Badge, Button, Empty, Menu, MenuItem, Modal, Textarea, ViaMark } from '../components/ui'
 import { bytes, cn, spaceHref, errMessage, timeAgo } from '../lib/utils'
@@ -581,6 +583,8 @@ function FileView({ data }: { data: FileData }) {
   // An .html doc carrying the artifact tag opens as a running page, with its code one click
   // away. Checked on the content shown, so an old version from before the tag opens as code.
   const artifact = f.kind === 'doc' && 'content' in f && f.mimeType === 'text/html' && isArtifactHtml((f as DocFile).content)
+  // Any other .html doc is shown as the page it describes, without running it. Its code is one click away too.
+  const htmlDoc = !artifact && f.kind === 'doc' && 'content' in f && f.mimeType === 'text/html'
   const [showCode, setShowCode] = useState(false)
   const { me } = Route.useRouteContext() as { me: { user: { name: string } } }
   const width = artifact ? 'max-w-[1400px]' : 'max-w-4xl'
@@ -609,6 +613,12 @@ function FileView({ data }: { data: FileData }) {
               {artifact && showCode && (
                 <Button size="sm" variant="ghost" onClick={() => setShowCode(false)}>
                   <AppWindow className="size-3.5" /> Page
+                </Button>
+              )}
+              {htmlDoc && (
+                <Button size="sm" variant="ghost" onClick={() => setShowCode((c) => !c)}>
+                  {showCode ? <AppWindow className="size-3.5" /> : <Code2 className="size-3.5" />}
+                  {showCode ? 'Preview' : 'Code'}
                 </Button>
               )}
               {canShare && <ShareButton who={whoSees(f.path, data.access)} onClick={() => setDialog('share')} />}
@@ -687,6 +697,18 @@ function FileView({ data }: { data: FileData }) {
                 onToggleCode={() => setShowCode(true)}
                 toolbar={toolbar}
               />
+              {/* Kept mounted so unsaved edits survive a look at the page. */}
+              <div className={cn(!showCode && 'hidden')}>
+                <DocBody key={search.v ?? 'current'} file={f as DocFile} canWrite={canWrite} onSaved={refresh} />
+              </div>
+            </>
+          ) : htmlDoc ? (
+            <>
+              {!showCode && (
+                <div className="mt-8 pb-16">
+                  <HtmlPreview name={f.name} html={(f as DocFile).content ?? ''} className="rounded-lg border border-line" />
+                </div>
+              )}
               {/* Kept mounted so unsaved edits survive a look at the page. */}
               <div className={cn(!showCode && 'hidden')}>
                 <DocBody key={search.v ?? 'current'} file={f as DocFile} canWrite={canWrite} onSaved={refresh} />
@@ -1062,6 +1084,8 @@ function BinaryBody({ file, canWrite, onSaved }: { file: FileData['file']; canWr
           <img src={src} alt={file.description ?? file.name} className="max-h-[60vh] max-w-full object-contain" />
         ) : mime === 'application/pdf' ? (
           <iframe src={src} title={file.name} className="h-[70vh] w-full rounded bg-white" />
+        ) : mime === 'text/html' && file.size <= MAX_HTML_PREVIEW_BYTES ? (
+          <HtmlPreview name={file.name} src={src} />
         ) : mime.startsWith('video/') ? (
           <video src={src} controls className="max-h-[60vh] max-w-full" />
         ) : (

@@ -8,7 +8,7 @@
 
 /**
  * What makes an .html doc an artifact: this tag in the page. Without it the doc
- * is a plain HTML file (an email template, an export) and is shown as code.
+ * is a plain HTML file (an email template, an export): shown as a page, but never run.
  */
 export const ARTIFACT_MARKER = '<meta name="brainspace" content="artifact">'
 

@@ -39,7 +39,7 @@ Agents use `db_list`, `db_schema`, `db_query` (read-only, enforced by rolling ba
 
 ### Artifacts
 
-An artifact is a page the app runs: a dashboard, a tracker, a small tool. It is a doc ending in `.html` whose head carries `<meta name="brainspace" content="artifact">`, so there's no new kind of node and no new agent tools. An `.html` doc without that tag stays a plain file and is shown as code. `write` and `edit` create and change it, every save is a version, it's private under `/me` until it's promoted, and it can be restricted like any file. The Artifacts page lists them all.
+An artifact is a page the app runs: a dashboard, a tracker, a small tool. It is a doc ending in `.html` whose head carries `<meta name="brainspace" content="artifact">`, so there's no new kind of node and no new agent tools. An `.html` doc or file without that tag stays a plain file: the app shows it as a page with its scripts off, with the code one click away. `write` and `edit` create and change it, every save is a version, it's private under `/me` until it's promoted, and it can be restricted like any file. The Artifacts page lists them all.
 
 The app shows the page in a frame with `sandbox="allow-scripts allow-forms allow-modals"` and no origin (`src/components/ArtifactView.tsx`). `src/lib/artifact-frame.ts` builds the document: a content security policy that blocks every request except scripts, styles and fonts from a few public CDNs, then a small SDK, then the page's HTML. The app's own `frame-src 'self'` policy (`src/routes/__root.tsx`) stops the frame from navigating to another site. So a page can show what it reads and has nowhere to send it. Links to other sites don't open from the page: the app shows the address and the viewer clicks it.
 
