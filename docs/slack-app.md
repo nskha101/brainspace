@@ -124,6 +124,28 @@ oauth_config:
       - search:read
       - files:read
       - chat:write
+      # Extended: only asked of people who choose them (slack_account with extended: true).
+      - channels:manage
+      - channels:write.invites
+      - channels:write.topic
+      - groups:write
+      - groups:write.invites
+      - groups:write.topic
+      - im:write
+      - mpim:write
+      - reactions:read
+      - reactions:write
+      - pins:read
+      - pins:write
+      - bookmarks:read
+      - bookmarks:write
+      - files:write
+      - users:read.email
+      - usergroups:read
+      - usergroups:write
+      - team:read
+      - reminders:read
+      - reminders:write
     bot:
       - chat:write
       - chat:write.public
@@ -162,6 +184,6 @@ settings:
   token_rotation_enabled: false
 ```
 
-The scopes have to match `SLACK_BOT_SCOPES` and `SLACK_USER_SCOPES` in `src/server/services/slack.ts`. The user scopes and user events are only used for people who connect their own account; nobody is asked for them when the app is added to a workspace. Adding a scope later means every workspace has to reinstall (Reinstall in Slack on the connection) before tools that need it work.
+The scopes have to match `SLACK_BOT_SCOPES`, `SLACK_USER_SCOPES` and `SLACK_USER_EXTENDED_SCOPES` in `src/server/services/slack.ts`. The extended user scopes are asked only of a person who chooses them (`slack_account` with `extended: true`), on top of the usual ones, so they can create and manage channels, invite people, react and so on as themselves; lacking them never marks an account as needing a reconnect. The user scopes and user events are only used for people who connect their own account; nobody is asked for them when the app is added to a workspace. Adding a scope later means every workspace has to reinstall (Reinstall in Slack on the connection) before tools that need it work.
 
 Slack only redirects to the URLs listed in the manifest, so local development (`http://localhost:...`) can't finish an install. Test locally with a bot token instead.

@@ -7,7 +7,7 @@ import { appUrl, background, getEnv } from '../env'
 import { forbidden, invalid } from '../errors'
 import { logActivity } from './activity'
 import { slackAppFor } from './connections'
-import { exchangeSlackUserCode, SLACK_USER_SCOPES, slackApi, SlackApiError, slackUserAuthorizeUrl } from './slack'
+import { exchangeSlackUserCode, SLACK_USER_EXTENDED_SCOPES, SLACK_USER_SCOPES, slackApi, SlackApiError, slackUserAuthorizeUrl } from './slack'
 
 /**
  * A person's own Slack account, connected through the Brainspace Slack app.
@@ -59,13 +59,15 @@ export async function accountStatus(actor: Actor) {
     slackUserId: row?.slackUserId ?? null,
     /** Connected before the app asked for a scope it needs now. Connecting again fixes it. */
     needsReconnect: !!row && SLACK_USER_SCOPES.some((s) => !granted.includes(s)),
+    /** Granted the extended scopes too (slack_account with extended: true): create and manage channels, invite, react, pin and more as them. */
+    extendedScopes: !!row && SLACK_USER_EXTENDED_SCOPES.every((s) => granted.includes(s)),
     lastEventAt: row?.lastEventAt?.getTime() ?? null,
     canConnect: actor.role !== 'viewer',
   }
 }
 
 /** The Slack page where the person approves Brainspace acting as them. */
-export async function startConnect(actor: Actor) {
+export async function startConnect(actor: Actor, opts: { extended?: boolean } = {}) {
   requireRole(actor, 'member', 'connect a Slack account')
   const app = await slackAppFor(actor.workspaceId)
   if (!app?.install) throw invalid('This workspace has no Slack connection yet.', 'Add Slack under Connections first. Your account connects through that app.')
@@ -75,7 +77,7 @@ export async function startConnect(actor: Actor) {
   const exp = Date.now() + 15 * 60_000
   const payload = `${actor.workspaceId}.${actor.userId}.${exp}`
   const state = `${payload}.${await hmacSign(`slackaccount:${payload}`)}`
-  return { url: slackUserAuthorizeUrl(app.client.clientId, accountCallbackUrl(), state, app.install.teamId) }
+  return { url: slackUserAuthorizeUrl(app.client.clientId, accountCallbackUrl(), state, app.install.teamId, !!opts.extended) }
 }
 
 /** Slack sent the person back with a code. `sessionUserId` is who is signed in to Brainspace in that browser. */

@@ -64,6 +64,38 @@ export const SLACK_USER_SCOPES = [
   'chat:write',
 ]
 
+/**
+ * More user scopes a person can choose to grant on top of SLACK_USER_SCOPES
+ * (slack_account with extended: true): create and manage channels, invite
+ * people, open DMs, react, pin, bookmark, upload files, manage user groups and
+ * reminders, all as them. Nobody is asked for these by default, and not having
+ * them never marks an account as needing a reconnect. Keep in step with
+ * docs/slack-app.md.
+ */
+export const SLACK_USER_EXTENDED_SCOPES = [
+  'channels:manage',
+  'channels:write.invites',
+  'channels:write.topic',
+  'groups:write',
+  'groups:write.invites',
+  'groups:write.topic',
+  'im:write',
+  'mpim:write',
+  'reactions:read',
+  'reactions:write',
+  'pins:read',
+  'pins:write',
+  'bookmarks:read',
+  'bookmarks:write',
+  'files:write',
+  'users:read.email',
+  'usergroups:read',
+  'usergroups:write',
+  'team:read',
+  'reminders:read',
+  'reminders:write',
+]
+
 /** A user group handle from a bot's name: "Monday digest" -> "monday-digest". */
 export function slackHandleFrom(name: string) {
   return (
@@ -791,11 +823,11 @@ export async function exchangeSlackCode(client: { clientId: string; clientSecret
   return { token: j.access_token as string, scope: j.scope as string | undefined, appId: j.app_id as string | undefined }
 }
 
-/** Where a person goes to connect their own Slack account. Asks for user scopes only. */
-export function slackUserAuthorizeUrl(clientId: string, redirectUri: string, state: string, teamId?: string) {
+/** Where a person goes to connect their own Slack account. Asks for user scopes only, plus the extended ones when they chose them. */
+export function slackUserAuthorizeUrl(clientId: string, redirectUri: string, state: string, teamId?: string, extended = false) {
   const u = new URL('https://slack.com/oauth/v2/authorize')
   u.searchParams.set('client_id', clientId)
-  u.searchParams.set('user_scope', SLACK_USER_SCOPES.join(','))
+  u.searchParams.set('user_scope', (extended ? [...SLACK_USER_SCOPES, ...SLACK_USER_EXTENDED_SCOPES] : SLACK_USER_SCOPES).join(','))
   u.searchParams.set('redirect_uri', redirectUri)
   u.searchParams.set('state', state)
   if (teamId) u.searchParams.set('team', teamId)
