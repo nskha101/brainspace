@@ -7,6 +7,7 @@ import { newId } from '../crypto'
 import type { BotRow } from './bots'
 import type { ToolImage } from './ai'
 import { slackAppFor, usableConnections } from './connections'
+import { isUnlimited } from './workspaces'
 import {
   SLACK_BOTS_SCOPES,
   SLACK_DM_SCOPE,
@@ -555,7 +556,7 @@ async function askBot(b: BotRow, e: Obj, teamId: string, who: Asker | undefined,
     .select({ n: sql<number>`count(*)` })
     .from(botRun)
     .where(and(eq(botRun.botId, b.id), eq(botRun.trigger, 'slack'), sql`${botRun.createdAt} > ${Date.now() - 3600_000}`))
-  if ((recent?.n ?? 0) >= MAX_SLACK_RUNS_PER_HOUR) return tell(`${b.name} has already answered ${MAX_SLACK_RUNS_PER_HOUR} Slack requests in the last hour. Try again later.`)
+  if ((recent?.n ?? 0) >= MAX_SLACK_RUNS_PER_HOUR && !(await isUnlimited(b.workspaceId))) return tell(`${b.name} has already answered ${MAX_SLACK_RUNS_PER_HOUR} Slack requests in the last hour. Try again later.`)
 
   const dm = e.channel_type === 'im'
   const inThread = !!e.thread_ts && e.thread_ts !== e.ts
@@ -865,7 +866,7 @@ async function watch(body: Obj) {
       .select({ n: sql<number>`count(*)` })
       .from(botRun)
       .where(and(eq(botRun.botId, b.id), eq(botRun.trigger, 'watch'), sql`${botRun.createdAt} > ${Date.now() - 3600_000}`))
-    if ((recent?.n ?? 0) >= MAX_WATCH_RUNS_PER_HOUR) {
+    if ((recent?.n ?? 0) >= MAX_WATCH_RUNS_PER_HOUR && !(await isUnlimited(b.workspaceId))) {
       console.warn('[slack-bots] watch over its hourly limit', b.id)
       continue
     }

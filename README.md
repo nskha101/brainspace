@@ -112,6 +112,8 @@ bun run dev                      # http://localhost:3000
 
 On localhost, emails aren't sent. Magic links are printed in the dev server log instead. Vectorize and Workers AI run against the real Cloudflare resources in dev, so the Cloudflare API token needs to be in your environment.
 
+A workspace has caps that count across it: 50 bots, 10 flow runs at once, 50,000 flow runs a month, schedules no closer than 15 minutes apart, and per-hour run caps on each bot (120 from its webhook, 120 from Slack, 120 from a watch, 60 from other bots' messages). `workspace.unlimited` turns all of those off for one workspace. There is no UI for it: set it with `wrangler d1 execute brainspace --remote --command "update workspace set unlimited = 1 where slug = '...'"`. Limits on one call or one run (file sizes, turns in a bot run, the 4-hop chain of bots messaging bots) apply to every workspace.
+
 Schema changes: edit `src/server/db/app-schema.ts`, then `bun run db:generate`. drizzle-kit 1.0 writes `drizzle/<timestamp>_<name>/migration.sql`, and `scripts/sync-migrations.mjs` copies those into `migrations/` for wrangler. Better Auth tables come from `bun run auth:schema`.
 
 ## Deploying

@@ -125,6 +125,12 @@ export async function renameWorkspace(actor: Actor, name: string, description?: 
   return { name: clean }
 }
 
+/** Whether this workspace is exempt from the caps that count across it (workspace.unlimited). */
+export async function isUnlimited(workspaceId: string) {
+  const [ws] = await getDb().select({ unlimited: workspace.unlimited }).from(workspace).where(eq(workspace.id, workspaceId))
+  return !!ws?.unlimited
+}
+
 export async function getWorkspace(actor: Actor) {
   const [w] = await getDb().select().from(workspace).where(eq(workspace.id, actor.workspaceId))
   if (!w) throw notFound('Workspace')

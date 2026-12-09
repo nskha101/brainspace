@@ -32,7 +32,7 @@ import { displayPath, inSubtree, parsePath } from '../paths'
 import { logActivity } from './activity'
 import { aiSettings } from './ai'
 import { accessInfo, accessView, admitsStamp, canSee as canSeePath, canSeeTrashed, effectiveAudience, narrowAudience, under } from './access'
-import { actorFor } from './workspaces'
+import { actorFor, isUnlimited } from './workspaces'
 import { listConnections } from './connections'
 import { TEMPLATES } from '../flows/templates'
 import { decryptRunSecrets, encryptRunSecrets, resolveSecrets, secretStatus } from './secrets'
@@ -792,11 +792,12 @@ async function startRun(runAs: Actor, f: FlowRow, opts: StartOpts) {
   const runSecrets = await checkSecrets(runAs, f, opts.secrets)
 
   const db = getDb()
+  const unlimited = await isUnlimited(runAs.workspaceId)
   const [active] = await db
     .select({ n: sql<number>`count(*)` })
     .from(flowRun)
     .where(and(eq(flowRun.workspaceId, runAs.workspaceId), inArray(flowRun.status, ['queued', 'running'])))
-  if ((active?.n ?? 0) >= MAX_ACTIVE_RUNS) {
+  if (!unlimited && (active?.n ?? 0) >= MAX_ACTIVE_RUNS) {
     throw new AppError('conflict', `This workspace already has ${MAX_ACTIVE_RUNS} flow runs going.`, { hint: 'Wait for some to finish, or cancel stuck ones with flow_run_cancel.' })
   }
   const monthStart = new Date(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), 1))
@@ -804,7 +805,7 @@ async function startRun(runAs: Actor, f: FlowRow, opts: StartOpts) {
     .select({ n: sql<number>`count(*)` })
     .from(flowRun)
     .where(and(eq(flowRun.workspaceId, runAs.workspaceId), sql`${flowRun.createdAt} >= ${monthStart.getTime()}`))
-  if ((month?.n ?? 0) >= MAX_RUNS_PER_MONTH) {
+  if (!unlimited && (month?.n ?? 0) >= MAX_RUNS_PER_MONTH) {
     throw new AppError('conflict', `This workspace reached its ${MAX_RUNS_PER_MONTH} flow runs for the month.`)
   }
 
@@ -1142,7 +1143,8 @@ export function nextRun(cron: string, tz: string, from = new Date()) {
   return c.nextRun(from)
 }
 
-export function checkCron(cron: string, tz: string) {
+/** anyInterval drops the least time between runs, for a workspace with no caps (workspace.unlimited). */
+export function checkCron(cron: string, tz: string, opts: { anyInterval?: boolean } = {}) {
   try {
     new Intl.DateTimeFormat('en-US', { timeZone: tz })
   } catch {
@@ -1155,6 +1157,7 @@ export function checkCron(cron: string, tz: string) {
     throw invalid(`"${cron}" is not a valid cron expression: ${(err as Error).message}`, 'Five fields: minute hour day-of-month month day-of-week, like "0 9 * * 1-5" for weekdays at 9:00.')
   }
   if (runs.length < 2) throw invalid(`"${cron}" never runs again.`)
+  if (opts.anyInterval) return
   for (let i = 1; i < runs.length; i++) {
     if (runs[i]!.getTime() - runs[i - 1]!.getTime() < MIN_SCHEDULE_MINUTES * 60_000) {
       throw invalid(`Schedules can run at most every ${MIN_SCHEDULE_MINUTES} minutes.`)
@@ -1307,7 +1310,7 @@ export async function setTrigger(actor: Actor, input: TriggerInput) {
   const cron = kind === 'schedule' ? (input.cron ?? existing?.cron) : null
   if (kind === 'schedule') {
     if (!cron) throw invalid('A schedule needs cron, like "0 9 * * 1-5".')
-    checkCron(cron, tz)
+    checkCron(cron, tz, { anyInterval: await isUnlimited(actor.workspaceId) })
   }
   const inputs = input.inputs ?? existing?.inputs ?? {}
   const { inputs: clean, problems } = validateInputs(f.manifest, inputs)

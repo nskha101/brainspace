@@ -14,7 +14,7 @@ import { aiSettings } from './ai'
 import { resolvePeople, withinAudience } from './access'
 import { listConnections } from './connections'
 import { checkCron, describeCron, flowAudience, nextRun } from './flows'
-import { actorFor } from './workspaces'
+import { actorFor, isUnlimited } from './workspaces'
 import { cleanIcon } from '../../lib/icons'
 import { slugify } from '../templates-text'
 import { disableSlack, enableSlack, joinSlack, renameSlackGroup, slackStatus, watchChannel, type SlackAsk, type SlackWatchInput, type SlackWatched } from './slack-bots'
@@ -444,9 +444,9 @@ function cleanInstructions(text: string | undefined) {
   return t
 }
 
-function schedule(cron: string | null | undefined, timezone: string) {
+async function schedule(workspaceId: string, cron: string | null | undefined, timezone: string) {
   const c = cron?.trim() || null
-  if (c) checkCron(c, timezone)
+  if (c) checkCron(c, timezone, { anyInterval: await isUnlimited(workspaceId) })
   return c
 }
 
@@ -682,7 +682,7 @@ export async function createBot(actor: Actor, input: BotInput) {
     accessUsers: await cleanPeople(actor, actor.userId, visibility, input.people),
     ownerId: actor.userId,
     model: cleanModel(input.model),
-    cron: schedule(input.cron, timezone),
+    cron: await schedule(actor.workspaceId, input.cron, timezone),
     timezone,
     tools: cleanTools(input.tools),
     connections: await cleanConnections(actor, input.connections),
@@ -695,7 +695,7 @@ export async function createBot(actor: Actor, input: BotInput) {
   const canMessage = await cleanCanMessage(values, input.canMessage)
 
   const [count] = await db.select({ n: sql<number>`count(*)` }).from(bot).where(and(eq(bot.workspaceId, actor.workspaceId), eq(bot.kind, 'bot')))
-  if ((count?.n ?? 0) >= MAX_BOTS) throw new AppError('conflict', `This workspace already has ${MAX_BOTS} bots.`, { hint: 'Delete ones nobody uses with bot_delete.' })
+  if ((count?.n ?? 0) >= MAX_BOTS && !(await isUnlimited(actor.workspaceId))) throw new AppError('conflict', `This workspace already has ${MAX_BOTS} bots.`, { hint: 'Delete ones nobody uses with bot_delete.' })
   const [taken] = await db.select({ id: bot.id }).from(bot).where(and(eq(bot.workspaceId, actor.workspaceId), eq(bot.ownerId, actor.userId), sql`lower(${bot.name}) = ${name.toLowerCase()}`))
   if (taken) throw new AppError('conflict', `You already have a bot called "${name}".`, { hint: 'Change that one with bot_update, or pick another name.' })
 
@@ -749,7 +749,7 @@ export async function updateBot(actor: Actor, ref: string, input: BotInput) {
   if (input.tools !== undefined) set.tools = cleanTools(input.tools, general)
   if (input.connections !== undefined) set.connections = await cleanConnections(actor, input.connections, general ? (b.connections ?? []) : [])
   if (input.cron !== undefined || input.timezone !== undefined) {
-    set.cron = schedule(input.cron !== undefined ? input.cron : b.cron, timezone)
+    set.cron = await schedule(b.workspaceId, input.cron !== undefined ? input.cron : b.cron, timezone)
     set.timezone = timezone
   }
   if (input.shell !== undefined) set.shell = input.shell
@@ -1012,7 +1012,7 @@ export async function handleWebhook(token: string, body: string) {
     .select({ n: sql<number>`count(*)` })
     .from(botRun)
     .where(and(eq(botRun.botId, b.id), eq(botRun.trigger, 'webhook'), sql`${botRun.createdAt} > ${Date.now() - 3600_000}`))
-  if ((recent?.n ?? 0) >= MAX_WEBHOOK_RUNS_PER_HOUR) {
+  if ((recent?.n ?? 0) >= MAX_WEBHOOK_RUNS_PER_HOUR && !(await isUnlimited(b.workspaceId))) {
     throw new AppError('conflict', `${b.name} already ran ${MAX_WEBHOOK_RUNS_PER_HOUR} times from its webhook in the last hour.`, { hint: 'Send events less often, or batch them.' })
   }
   const r = await (await agent(b.id)).wake(body)
@@ -1077,7 +1077,7 @@ export async function sendBotMessage(from: BotRow, runId: string, to: unknown, m
     .select({ n: sql<number>`count(*)` })
     .from(botRun)
     .where(and(eq(botRun.botId, target.id), eq(botRun.trigger, 'bot'), sql`${botRun.createdAt} > ${Date.now() - 3600_000}`))
-  if ((recent?.n ?? 0) >= MAX_MESSAGE_RUNS_PER_HOUR) {
+  if ((recent?.n ?? 0) >= MAX_MESSAGE_RUNS_PER_HOUR && !(await isUnlimited(target.workspaceId))) {
     throw new AppError('conflict', `${target.name} already ran ${MAX_MESSAGE_RUNS_PER_HOUR} times from other bots' messages in the last hour.`, { hint: 'Leave it for now and say so in your reply.' })
   }
 

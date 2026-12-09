@@ -30,6 +30,12 @@ export const workspace = sqliteTable('workspace', {
   aiGatewayKey: text('ai_gateway_key'),
   /** Default model for flows, an AI Gateway id like "google/gemini-4-argon". */
   aiModel: text('ai_model'),
+  /**
+   * Lifts the caps that count across a workspace: how many bots it has, flow runs going at
+   * once and in a month, how often a schedule may run, and a bot's runs per hour. Set by
+   * hand in the database. Limits on the size of one call or one run still apply.
+   */
+  unlimited: integer('unlimited', { mode: 'boolean' }).notNull().default(false),
   createdBy: text('created_by').notNull(),
   createdAt: ts('created_at'),
 }, (t) => [index('workspace_auto_join').on(t.autoJoinDomain)])
