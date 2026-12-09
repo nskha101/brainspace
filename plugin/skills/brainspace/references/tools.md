@@ -673,13 +673,14 @@ Who: everyone.
 
 ### `slack_account`
 
-Whether you have connected your own Slack account through the workspace's Slack app, with a link to connect it if not. Connecting lets your own flows and bots read Slack and post as you (flow code uses secret("SLACK_USER_TOKEN") with slack.com, and the slack connection's read_messages, search_messages and view_file work), and lets a flow start on the Slack messages you can see and on clicks on buttons it posted (flow_trigger_set with kind "slack"). Only you can use your account. Nobody else sees your messages unless you share a flow or bot that reads them with certain people, who can then read its runs. Pass disconnect: true to remove it and revoke the token. Give the link to the user to open in the browser where they are signed in to Brainspace.
+Whether you have connected your own Slack account through the workspace's Slack app, with a link to connect it if not. Connecting lets your own flows and bots read Slack and post as you (flow code uses secret("SLACK_USER_TOKEN") with slack.com, and the slack connection's read_messages, search_messages and view_file work), and lets a flow start on the Slack messages you can see and on clicks on buttons it posted (flow_trigger_set with kind "slack"). Only you can use your account. Nobody else sees your messages unless you share a flow or bot that reads them with certain people, who can then read its runs. Pass extended: true to get a link that also grants the extended scopes (create and manage channels, invite people, open DMs, react, pin, bookmark, upload files, manage user groups and reminders, all as you); extendedScopes says whether you have them. Pass disconnect: true to remove it and revoke the token. Give the link to the user to open in the browser where they are signed in to Brainspace.
 
 Who: members and admins.
 
 | Argument | Type | Required | Notes |
 | --- | --- | --- | --- |
 | `disconnect` | boolean |  | Remove your Slack account from Brainspace and revoke its token. Ask the user first: their Slack triggers stop. |
+| `extended` | boolean |  | Return a link that grants the extended scopes too, even if the account is already connected. Only when the person asked for more Slack access than reading and posting. |
 
 ### `connection_test`
 
