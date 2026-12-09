@@ -125,7 +125,7 @@ oauth_config:
       - files:read
       - chat:write
       # Extended: only asked of people who choose them (slack_account with extended: true).
-      - channels:manage
+      - channels:write
       - channels:write.invites
       - channels:write.topic
       - groups:write

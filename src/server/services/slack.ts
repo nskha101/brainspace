@@ -73,7 +73,7 @@ export const SLACK_USER_SCOPES = [
  * docs/slack-app.md.
  */
 export const SLACK_USER_EXTENDED_SCOPES = [
-  'channels:manage',
+  'channels:write',
   'channels:write.invites',
   'channels:write.topic',
   'groups:write',
