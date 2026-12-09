@@ -126,6 +126,9 @@ export type ArtifactCall = (
   | { method: 'db.schema'; path: string }
   | { method: 'read'; path: string }
   | { method: 'file'; path: string }
+  | { method: 'bots.list' }
+  | { method: 'bots.runs'; bot?: string; status?: string; limit?: number }
+  | { method: 'bots.run'; id: string }
 ) & {
   /**
    * Set by the app (never the page) on the first read of each path after the
@@ -135,6 +138,10 @@ export type ArtifactCall = (
 }
 
 const MAX_ROWS = 5000
+const RUN_STATUSES = ['queued', 'running', 'succeeded', 'failed', 'cancelled'] as const
+/** How much of a run brain.bots.run() hands a page: its latest steps, each cut to this many characters. */
+const RUN_EVENTS = 40
+const EVENT_CHARS = 600
 
 type Rows = { columns?: string[]; rows?: dbs.Cell[][] }
 const objects = (r: Rows): Record<string, dbs.Cell>[] =>
@@ -183,6 +190,21 @@ export async function artifactCall(actor: Actor, artifactPath: string, call: Art
       if (n.kind !== 'doc' && n.kind !== 'file') throw invalid(`${shown} is a ${n.kind}, not a file.`)
       // The app fetches the bytes with the viewer's session and hands the page a blob.
       return { path: shown, id: n.id, name: n.name, mimeType: n.mimeType, size: n.size, version: n.version }
+    }
+    // Bots and their runs, as the person looking sees them in the app: a dashboard of what the bots are doing.
+    case 'bots.list':
+      return (await import('./bots')).listBots(actor)
+    case 'bots.runs': {
+      const status = RUN_STATUSES.find((s) => s === call.status)
+      if (call.status !== undefined && call.status !== null && !status) throw invalid(`status is one of ${RUN_STATUSES.join(', ')}.`)
+      const limit = Math.max(1, Math.min(Number(call.limit) || 30, 200))
+      return (await import('./bots')).listRuns(actor, { bot: call.bot ? String(call.bot) : undefined, status, limit })
+    }
+    case 'bots.run': {
+      const r = await (await import('./bots')).getRun(actor, String(call.id ?? ''))
+      // A page shows where a run is, not its whole transcript: the latest steps, each cut short.
+      const clip = (s: string | null) => (s && s.length > EVENT_CHARS ? `${s.slice(0, EVENT_CHARS)}…` : s)
+      return { ...r, events: r.events.slice(-RUN_EVENTS).map((e) => ({ ...e, input: clip(e.input), output: clip(e.output) })) }
     }
     default:
       throw invalid(`Unknown call "${String((call as { method?: unknown }).method)}".`)

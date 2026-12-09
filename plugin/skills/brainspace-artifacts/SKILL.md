@@ -61,7 +61,13 @@ brain.open('/team/customers/customers.db')             // go to a place in Brain
 brain.download('deals.csv', csvText, 'text/csv')       // hand the viewer a file
 brain.user.name                                        // who is looking
 brain.artifact                                         // { path, name, version }
+
+await brain.bots.list()                                // the bots the viewer can see: schedule, next run, last run
+await brain.bots.runs({ status: 'running', bot: 'Weekly digest', limit: 50 })   // recent runs, newest first
+await brain.bots.run('brun_...')                       // one run: summary, error and its latest 40 steps, cut short
 ```
+
+`brain.bots` is read-only and shows each viewer what they could see in the app: their own private bots, the team's, and nobody else's. A run that only its asker may open comes back with `canOpen: false` and no prompt or summary. Bot runs aren't in a database, so `brain.onChange` doesn't fire for them: a page that shows them refreshes itself with `setInterval` (every 10 to 30 seconds is plenty).
 
 Paths are relative to the artifact's folder (`data.db`, `../customers/customers.db`) or absolute (`/team/...`, `/me/...`).
 
