@@ -983,7 +983,7 @@ No arguments.
 
 ### `bot_get`
 
-One bot: its instructions, schedule, model, tools, connections, paths, whether it has a shell, and recent runs. Your own bots also show their memory, the notes a bot keeps between runs.
+One bot: its instructions, schedule, model, tools, connections, paths, whether it has a shell, the bots it may message (canMessage) and the ones that may message it (messagedBy), and recent runs. Your own bots also show their memory, the notes a bot keeps between runs.
 
 Who: everyone, read-only.
 
@@ -993,7 +993,7 @@ Who: everyone, read-only.
 
 ### `bot_create`
 
-Set up a bot that does a job on a schedule, as you, without anyone opening a chat. Write instructions the way you would brief a colleague: what to check, where to write the result, what to skip. You choose the schedule from what the user asked for ("every Monday morning" is cron "0 9 * * 1" in their timezone; "keep an eye on" is usually hourly or daily, not every 15 minutes). A bot reads and changes docs and databases, calls connections, runs flows and can hand work to subagents, and can run commands in a Linux sandbox (shell: false takes that away); every change is versioned and shows in the activity log under the bot's name. Besides a schedule, a bot can be woken by a webhook (webhook: true), by messages in a Slack channel it watches (slackWatch), asked things in Slack by its @handle (slack: true), or run as a step of a flow (bots.run in flow code). Private by default; visibility "team" shares it and limits it to /team, and people shares it with only the people named. Tell the user the schedule and what it may touch, then run it once with bot_run to check it.
+Set up a bot that does a job on a schedule, as you, without anyone opening a chat. Write instructions the way you would brief a colleague: what to check, where to write the result, what to skip. You choose the schedule from what the user asked for ("every Monday morning" is cron "0 9 * * 1" in their timezone; "keep an eye on" is usually hourly or daily, not every 15 minutes). A bot reads and changes docs and databases, calls connections, runs flows and can hand work to subagents, and can run commands in a Linux sandbox (shell: false takes that away); every change is versioned and shows in the activity log under the bot's name. Besides a schedule, a bot can be woken by a webhook (webhook: true), by messages in a Slack channel it watches (slackWatch), asked things in Slack by its @handle (slack: true), or run as a step of a flow (bots.run in flow code), or woken by a message from another of your bots that lists it in canMessage. Private by default; visibility "team" shares it and limits it to /team, and people shares it with only the people named. Tell the user the schedule and what it may touch, then run it once with bot_run to check it.
 
 Who: members and admins.
 
@@ -1016,11 +1016,12 @@ Who: members and admins.
 | `slack` | boolean |  | true lets people in the workspace ask the bot things in Slack: it gets an @handle there (a Slack user group), and a message that mentions it starts a run whose answer is posted in the thread. People can also message the Brainspace app directly and start with the bot's name. A team bot answers any member of this Brainspace workspace; a private bot answers only you. Needs the workspace's Slack connection. false takes it out of Slack. |
 | `slackHandle` | any |  | Its Slack handle without the @, like "research-bot". Defaults to one made from the bot's name. Has to be free in that Slack workspace. |
 | `slackWatch` | any |  | Wake the bot when a message is posted in a Slack channel, whoever posts it, another app included (a billing alert, a monitor, a form). Each new top-level message that has every phrase starts a run that is handed the message with its channel and ts; messages that land during a run wait for the next one. Nothing is posted for the bot: to reply under the message, give it the slack connection and have its instructions post with thread_ts set to that ts. The app's own posts, replies in threads and edits never wake it. On a private channel you have to be in the channel yourself, and a team bot's runs from it are private to you. One channel per bot. Null stops watching. |
+| `canMessage` | any |  | The bots this bot may send messages to, by name or id. They have to be your own bots. With some listed it gets a message_bot tool and is told what each of them does, so it can hand work over or pass on what it found: the message wakes the other bot, which starts a run of its own and acts on it under its own instructions. It can message no bot until you list some. The list is one-way: for the other bot to answer, list this one on it too. Passing this replaces the whole list, and null or [] clears it. If messageNote comes back, pass it on. |
 | `paths` | any |  | Limit what it may touch. Default: all of /team, plus your /me for a private bot. Give a bot only what its job needs. |
 
 ### `bot_update`
 
-Change a bot you own: its instructions, schedule, model, tools, connections, paths, shell, shellInternet, name, icon, visibility, who it is shared with, whether it answers in Slack or the Slack channel it watches. Pass only what changes. enabled false pauses it and true resumes it (an admin can pause any team bot). Sharing a private bot with the team takes it out of your /me space. Any member can change the workspace's own bot (kind "workspace"): its name, icon, description, instructions, model, tools, connections, shell and whether it answers in Slack. Its visibility, schedule, webhook, Slack watch and paths are fixed.
+Change a bot you own: its instructions, schedule, model, tools, connections, paths, shell, shellInternet, name, icon, visibility, who it is shared with, whether it answers in Slack, the Slack channel it watches, or the bots it may message (canMessage). Pass only what changes. enabled false pauses it and true resumes it (an admin can pause any team bot). Sharing a private bot with the team takes it out of your /me space. Any member can change the workspace's own bot (kind "workspace"): its name, icon, description, instructions, model, tools, connections, shell and whether it answers in Slack. Its visibility, schedule, webhook, Slack watch and paths are fixed, and it messages no other bots.
 
 Who: members and admins.
 
@@ -1045,6 +1046,7 @@ Who: members and admins.
 | `slack` | boolean |  | true lets people in the workspace ask the bot things in Slack: it gets an @handle there (a Slack user group), and a message that mentions it starts a run whose answer is posted in the thread. People can also message the Brainspace app directly and start with the bot's name. A team bot answers any member of this Brainspace workspace; a private bot answers only you. Needs the workspace's Slack connection. false takes it out of Slack. |
 | `slackHandle` | any |  | Its Slack handle without the @, like "research-bot". Defaults to one made from the bot's name. Has to be free in that Slack workspace. |
 | `slackWatch` | any |  | Wake the bot when a message is posted in a Slack channel, whoever posts it, another app included (a billing alert, a monitor, a form). Each new top-level message that has every phrase starts a run that is handed the message with its channel and ts; messages that land during a run wait for the next one. Nothing is posted for the bot: to reply under the message, give it the slack connection and have its instructions post with thread_ts set to that ts. The app's own posts, replies in threads and edits never wake it. On a private channel you have to be in the channel yourself, and a team bot's runs from it are private to you. One channel per bot. Null stops watching. |
+| `canMessage` | any |  | The bots this bot may send messages to, by name or id. They have to be your own bots. With some listed it gets a message_bot tool and is told what each of them does, so it can hand work over or pass on what it found: the message wakes the other bot, which starts a run of its own and acts on it under its own instructions. It can message no bot until you list some. The list is one-way: for the other bot to answer, list this one on it too. Passing this replaces the whole list, and null or [] clears it. If messageNote comes back, pass it on. |
 | `paths` | any |  | Limit what it may touch. Default: all of /team, plus your /me for a private bot. Give a bot only what its job needs. |
 
 ### `bot_run`
@@ -1060,7 +1062,7 @@ Who: members and admins.
 
 ### `bot_runs`
 
-Recent runs, newest first, with what each bot said it did and what started each one (schedule, a person, a webhook, a flow, or a message in the Slack channel it watches). Filter by bot or status.
+Recent runs, newest first, with what each bot said it did and what started each one (schedule, a person, a webhook, a flow, a message in the Slack channel it watches, or a message from another bot). Filter by bot or status.
 
 Who: everyone, read-only.
 

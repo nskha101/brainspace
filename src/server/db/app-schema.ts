@@ -778,6 +778,8 @@ export const bot = sqliteTable(
     /** The Slack channel it watches for messages, if any, and that channel's Slack workspace, which is how an event finds its watchers. */
     slackWatch: text('slack_watch', { mode: 'json' }).$type<SlackWatch | null>(),
     slackWatchTeamId: text('slack_watch_team_id'),
+    /** Ids of the bots it may send messages to (message_bot). All have the same owner. It can message none until some are listed, so null is read as none. */
+    canMessage: text('can_message', { mode: 'json' }).$type<string[] | null>(),
     nextRunAt: integer('next_run_at', { mode: 'timestamp_ms' }),
     lastRunId: text('last_run_id'),
     lastRunAt: integer('last_run_at', { mode: 'timestamp_ms' }),
@@ -797,20 +799,20 @@ export const botRun = sqliteTable(
       .references(() => bot.id, { onDelete: 'cascade' }),
     workspaceId: text('workspace_id').notNull(),
     status: text('status').$type<BotRunStatus>().notNull(),
-    /** slack: someone asked it there. watch: a message landed in the Slack channel it watches. */
-    trigger: text('trigger').$type<'schedule' | 'manual' | 'webhook' | 'flow' | 'slack' | 'watch'>().notNull(),
-    /** Who started a manual run, or asked the bot in Slack. A run from a watched channel has the bot's owner. Scheduled and webhook runs have none. A run of the workspace bot acts as this person. */
+    /** slack: someone asked it there. watch: a message landed in the Slack channel it watches. bot: another bot sent it a message. */
+    trigger: text('trigger').$type<'schedule' | 'manual' | 'webhook' | 'flow' | 'slack' | 'watch' | 'bot'>().notNull(),
+    /** Who started a manual run, or asked the bot in Slack. A run from a watched channel has the bot's owner. A run from another bot's message has whoever started that bot's run. Scheduled and webhook runs have none. A run of the workspace bot acts as this person. */
     startedBy: text('started_by'),
     /** An extra request for this one run, on top of the bot's instructions. */
     prompt: text('prompt'),
-    /** What came with the run: the webhook's events, or what a flow passed. Data, never instructions. */
+    /** What came with the run: the webhook's events, what a flow passed, or the messages other bots sent. Data, never instructions. */
     input: text('input'),
     /** The flow run that started this one with bots.run(), and is waiting on it. */
     flowRunId: text('flow_run_id'),
     /**
      * Only whoever started it can open it. Set when the run was handed what was said in a
-     * Slack channel that not everyone who can see the bot is in. Everyone else sees that it
-     * ran, and nothing it was asked, read or said.
+     * Slack channel that not everyone who can see the bot is in, or a message from a bot in
+     * such a run. Everyone else sees that it ran, and nothing it was asked, read or said.
      */
     private: integer('private', { mode: 'boolean' }).notNull().default(false),
     model: text('model'),

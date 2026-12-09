@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { useNavigate, useRouter } from '@tanstack/react-router'
 import { toast } from 'sonner'
 import { Loader2 } from 'lucide-react'
-import { botCreateFn, botUpdateFn, connectionsFn, teammatesFn } from '../lib/api'
+import { botCreateFn, botUpdateFn, botsFn, connectionsFn, teammatesFn } from '../lib/api'
 import { Button, Field, IconPicker, Input, Modal, Select, Textarea, type Choice } from './ui'
 import { PRESETS, TIMEZONES, presetFor } from './FlowForms'
 import { WHO_EVERYONE, WHO_ME, WHO_SOME, WhoFields, namesList, sameIds, type Who } from './Share'
@@ -27,6 +27,8 @@ export type BotData = {
   connections: string[]
   shell?: boolean
   shellInternet?: boolean
+  /** The bots it may send messages to. */
+  canMessage?: { id: string; name: string }[]
 }
 
 type Sharing = Pick<BotData, 'visibility' | 'sharedWith'>
@@ -147,6 +149,8 @@ export function BotDialog({ open, onClose, bot, defaultModel }: { open: boolean;
   const [shell, setShell] = useState(true)
   const [shellInternet, setShellInternet] = useState(true)
   const [usable, setUsable] = useState<{ slug: string; name: string }[] | null>(null)
+  const [canMessage, setCanMessage] = useState<string[]>([])
+  const [siblings, setSiblings] = useState<{ id: string; name: string; icon: string | null }[]>([])
   const [advanced, setAdvanced] = useState(false)
   const [busy, setBusy] = useState(false)
 
@@ -171,6 +175,7 @@ export function BotDialog({ open, onClose, bot, defaultModel }: { open: boolean;
     setConnections(bot?.connections ?? [])
     setShell(bot?.shell ?? true)
     setShellInternet(bot?.shellInternet ?? true)
+    setCanMessage((bot?.canMessage ?? []).map((o) => o.id))
     setAdvanced(false)
   }, [open, bot])
 
@@ -179,7 +184,11 @@ export function BotDialog({ open, onClose, bot, defaultModel }: { open: boolean;
     connectionsFn()
       .then((r) => setUsable(r.connections.filter((c) => c.usable).map((c) => ({ slug: c.slug, name: c.name }))))
       .catch(() => setUsable([]))
-  }, [open])
+    // A bot messages its owner's other bots, and only its owner edits it, so these are yours.
+    botsFn()
+      .then((r) => setSiblings(r.bots.filter((o) => o.mine && o.kind !== 'workspace' && o.id !== bot?.id).map((o) => ({ id: o.id, name: o.name, icon: o.icon }))))
+      .catch(() => setSiblings([]))
+  }, [open, bot?.id])
 
   const effectiveCron = useMemo(() => {
     if (!scheduled) return null
@@ -217,6 +226,7 @@ export function BotDialog({ open, onClose, bot, defaultModel }: { open: boolean;
         shell,
         shellInternet,
         paths,
+        canMessage,
       }
       if (bot) {
         await botUpdateFn({ data: { id: bot.id, input } })
@@ -345,6 +355,34 @@ export function BotDialog({ open, onClose, bot, defaultModel }: { open: boolean;
                     className={cn('rounded border px-2 py-0.5 text-[12.5px]', on ? 'border-ink bg-ink text-white' : 'border-line bg-paper text-ink-2 hover:border-line-2')}
                   >
                     {c.name}
+                  </button>
+                )
+              })}
+            </div>
+          </Field>
+        )}
+        {!general && siblings.length > 0 && (
+          <Field
+            label="Can message"
+            hint={
+              canMessage.length
+                ? `It can wake ${canMessage.length === 1 ? 'this bot' : `these ${canMessage.length} bots`} with a message when its work turns up something for ${canMessage.length === 1 ? 'it' : 'them'}. For an answer back, tick this bot on ${canMessage.length === 1 ? 'that one' : 'those'} too.`
+                : "No other bot. Tick the ones it should be able to hand work to or tell about what it found."
+            }
+          >
+            <div className="flex flex-wrap gap-1.5">
+              {siblings.map((o) => {
+                const on = canMessage.includes(o.id)
+                return (
+                  <button
+                    key={o.id}
+                    type="button"
+                    aria-pressed={on}
+                    onClick={() => setCanMessage(on ? canMessage.filter((x) => x !== o.id) : [...canMessage, o.id])}
+                    className={cn('rounded border px-2 py-0.5 text-[12.5px]', on ? 'border-ink bg-ink text-white' : 'border-line bg-paper text-ink-2 hover:border-line-2')}
+                  >
+                    {o.icon ? `${o.icon} ` : ''}
+                    {o.name}
                   </button>
                 )
               })}

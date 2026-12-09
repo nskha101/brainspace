@@ -121,6 +121,25 @@ export const OWN_TOOLS: ToolSpec[] = [
   },
 ]
 
+/**
+ * Only a bot that may message other bots has this, and which ones is its owner's list
+ * (canMessage), not the tool list. The agent handles it (sendBotMessage).
+ */
+export const MESSAGE_TOOL: ToolSpec = {
+  name: 'message_bot',
+  description:
+    'Send a message to another bot you are allowed to message. It wakes that bot: it starts a run of its own with your message, now or after the job it is on, and does whatever its instructions say for it. Use it to hand over something that is the other bot\'s job, or to tell it about something it should act on. It sees nothing of your run, so write a message that stands on its own: what happened, what you want from it, and the paths or ids it needs. You get no answer in this run, so carry on with your own work and do not wait. Send nothing when there is nothing for it to do.',
+  parameters: {
+    type: 'object',
+    properties: {
+      bot: { type: 'string', description: 'The name or id of a bot you may message.' },
+      message: { type: 'string', description: 'What you are telling it, 20,000 characters at most. Put anything longer in a doc it can read and send the path.' },
+    },
+    required: ['bot', 'message'],
+    additionalProperties: false,
+  },
+}
+
 export const BOT_TOOL_NAMES = [...Object.keys(GUARDS), ...OWN_TOOLS.map((t) => t.name)]
 
 const guardsFor = (scope: Pick<BotScope, 'builder'>) => (scope.builder ? { ...GUARDS, ...BUILDER_GUARDS } : GUARDS)
@@ -145,6 +164,8 @@ export type BotScope = {
   shell?: boolean
   /** That sandbox can reach the internet. Only false turns it off. */
   shellInternet?: boolean
+  /** Its owner listed bots it may message, so it has message_bot. */
+  messages?: boolean
   /** The run this is for. The sandbox belongs to the run. */
   runId?: string
   /** Someone other than the bot's owner asked for this run. It still acts as the owner, so it stays out of restricted connections. */
@@ -245,6 +266,8 @@ export function toolSpecs(scope: BotScope, opts: { subagent?: boolean } = {}): T
     out.push({ name, description: def.description, parameters: schema })
   }
   if (!opts.subagent) out.push(...OWN_TOOLS.filter((t) => names.has(t.name)))
+  // A message is the bot's own word to another bot, so a subagent doesn't send one.
+  if (!opts.subagent && scope.messages) out.push(MESSAGE_TOOL)
   // Subagents share the run's sandbox.
   if (scope.shell) out.push(...shellTools(scope.shellInternet !== false))
   return out

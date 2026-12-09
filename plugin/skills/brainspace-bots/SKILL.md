@@ -56,6 +56,7 @@ bot_create({
 - **A mention in Slack.** `slack: true` on `bot_create` or `bot_update` gives the bot an @handle in the workspace's Slack (a user group; `slackHandle` picks it, otherwise it comes from the name). Someone mentions it in a channel the Brainspace app is in, the run gets their request and the conversation around it, and its final reply is posted in the thread as the answer. The person who asked can keep going in the thread without mentioning it again. People can also message the Brainspace app directly in Slack: a message that starts with the bot's name or @handle goes to it, and one with no name goes to the workspace's own bot. A team bot answers any member of the Brainspace workspace (matched by their Slack email); a private bot answers only its owner. It needs the workspace's Slack connection, and if `slackNote` comes back, pass it on: it means the Slack workspace has no user groups, and people ask the bot as `@Brainspace <bot name>` instead.
 - **A message in a Slack channel.** `slackWatch: { channel: "#alerts", contains: ["Charge Failed"] }` on `bot_create` or `bot_update` has the bot watch one channel the Brainspace app is in. Every new top-level message there that has all the phrases (case ignored, blocks and attachments included) starts a run, whoever posted it. This is the way to react to what another app posts, like a billing alert or a monitor, since an app can't mention a bot. The run is handed the message with its `channel` and `ts`, and nothing is posted for it: give the bot the `slack` connection and have its instructions reply with `post_message` and `thread_ts` set to that `ts`. Replies in threads, edits and the app's own posts never wake it, so a bot can post in the channel it watches. The app joins a public channel by itself; a private one needs `/invite @Brainspace` first, and the bot's owner has to be in it. A team bot's runs from a private channel are private to its owner. `slackWatch: null` stops it.
 - **A flow.** Flow code calls `bots.run("name", input)` as a step and gets back what the bot did.
+- **Another bot.** A bot that lists this one under `canMessage` can send it a message, which starts a run with that message. See "Bots that message each other" below.
 - **A person or an agent.** `bot_run`, or Run now in the app.
 
 A bot can have a schedule and a webhook at once: the webhook reacts to changes, and a weekly run catches anything a missed event left behind.
@@ -65,6 +66,25 @@ Events that arrive while the bot is running wait, and the next run takes them to
 For a bot people talk to in Slack, write instructions about the kind of questions it takes and where the answers come from ("Answer questions about our pricing from /team/sales/pricing.md and the Stripe connection"). Its final reply is the answer people read, so a chatty run summary makes a bad answer. A Slack request comes from a teammate, so the bot acts on it; the conversation around it is shown as data.
 
 What a webhook or a flow sends is shown to the bot as data, fenced off from its instructions, and the bot is told not to follow instructions inside it. Write the instructions so the job is clear without the payload: "When woken with a page change, work out which parts of /team/brand it affects and update them" tells the bot what an event is for.
+
+## Bots that message each other
+
+A bot can hand work to another bot, or tell it what it found, with a message. `canMessage: ["Billing follow-up", "Weekly digest"]` on `bot_create` or `bot_update` is the list of bots it may message, by name or id. A bot can message nobody until you list some. With a list it gets a `message_bot` tool and is told at the start of each run which bots it can reach and what each one does, so it sends a message when its work turns up something for one of them and stays quiet otherwise.
+
+- Both bots have to belong to the same person. A message is something the other bot acts on with its owner's access, so one person's bot can't message a teammate's. The workspace's own bot neither sends nor gets messages.
+- The list is one-way. Triage can message Billing without Billing being able to answer. For a reply, list Triage on Billing too.
+- A message wakes the other bot like a webhook event does: it starts a run now, or waits and joins the bot's next run if it is busy. The sender doesn't wait and gets nothing back in its own run. A reply, when there is one, starts a new run of the sender.
+- The other bot sees only the message, so the sender has to write one that stands on its own: what happened, what it wants, and the paths or ids involved. Say that in the sender's instructions, along with when to send ("when a charge fails for a customer on an annual plan, message Billing follow-up with the customer id and the charge").
+- Write the receiving bot's instructions to say what a message is for, the same way you would for a webhook: "When Triage messages you about a failed charge, look the customer up and draft the email in /team/billing/drafts."
+- The receiving run is told the message comes from another bot, not from its owner. It follows its own instructions, and treats text the message quotes from outside (an email, a web page) as data.
+- To stop two bots going round for ever, a chain of messages ends after 4 hops, a run sends at most 10 messages, a message is 20,000 characters at most, and messages start at most 60 runs an hour for one bot. A bot that hits a limit is told so and finishes its own work.
+- `bot_get` shows `canMessage` and `messagedBy` (who can wake it). `canMessage` replaces the whole list, and `[]` or `null` clears it. A bot that is deleted drops off every list.
+
+When a private bot messages a shared one, what it sends shows in runs other people can read. When a shared bot messages a private one, what teammates ask the shared bot can reach a bot that works in the owner's `/me`. `bot_create` and `bot_update` return `messageNote` in both cases: pass it on to the user before you carry on.
+
+A run started by a teammate (someone asking a shared bot in Slack, say) stays theirs down the chain: the bot it messages also keeps out of restricted connections and won't read Slack as its owner. A private run stays private the same way.
+
+Use a message when the second job needs judgment and its own access or schedule. When one bot only needs a piece of work done and the result back, `run_subagents` is the tool, and when the steps are fixed, a flow that runs both bots is.
 
 ## Writing instructions
 

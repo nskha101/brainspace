@@ -40,6 +40,20 @@ const MAX_WEBHOOK_RUNS_PER_HOUR = 120
 /** The most requests a bot answers at the same time. More than this wait their turn. */
 export const MAX_REQUESTS_AT_ONCE = 10
 const WEBHOOK_PREFIX = 'bbh_'
+/** The most bots one bot may be allowed to message. */
+const MAX_CAN_MESSAGE = 20
+/** The longest message one bot sends another. */
+const MAX_MESSAGE_CHARS = 20_000
+/** The most messages a bot sends in one run. */
+const MAX_MESSAGES_PER_RUN = 10
+/**
+ * How far a chain of messages goes: a run woken by a message may message on, and the run
+ * that wakes may too, this many times in all. It is what stops two bots that may message
+ * each other from going round for ever.
+ */
+const MAX_MESSAGE_HOPS = 4
+/** The most runs other bots' messages start for one bot in an hour. */
+const MAX_MESSAGE_RUNS_PER_HOUR = 60
 
 // ------------------------------------------------------------------ the workspace bot
 
@@ -170,7 +184,17 @@ export async function botActor(b: BotRow, askerId?: string | null): Promise<Acto
 export function scopeOf(b: BotRow): BotScope {
   // A bot with a shell can always change its own working folder, whatever else it was limited to.
   const paths = b.shell && b.workDir ? { read: b.paths.read, write: [...new Set([...b.paths.write, b.workDir])] } : b.paths
-  return { team: b.visibility === 'team', paths, tools: b.tools, connections: b.connections ?? [], builder: isWorkspaceBot(b), botId: b.id, shell: b.shell, shellInternet: b.shellInternet }
+  return {
+    team: b.visibility === 'team',
+    paths,
+    tools: b.tools,
+    connections: b.connections ?? [],
+    builder: isWorkspaceBot(b),
+    botId: b.id,
+    shell: b.shell,
+    shellInternet: b.shellInternet,
+    messages: !isWorkspaceBot(b) && !!b.canMessage?.length,
+  }
 }
 
 /**
@@ -262,6 +286,8 @@ export type BotInput = {
   slackHandle?: string | null
   /** A Slack channel to watch: a new message there with every phrase in `contains` starts a run. Null stops watching. */
   slackWatch?: SlackWatchInput | null
+  /** The bots it may send messages to, by name or id. They have to be the owner's own. Replaces the list; null or empty means none. */
+  canMessage?: string[] | null
 }
 
 function defaultPaths(visibility: 'private' | 'team'): BotPaths {
@@ -338,6 +364,56 @@ async function ownLoginNote(actor: Actor, b: Pick<BotRow, 'connections' | 'acces
     if (b.accessUsers) notes.push('It can still read Slack as you (read_messages, search_messages, view_file) in runs you or your flows start, and the people it is shared with can read what it found in those runs.')
     else if (was && (was.visibility !== 'team' || was.accessUsers)) notes.push('Shared with everyone, it can no longer read Slack as you (read_messages, search_messages, view_file). Share it with only certain people (people) to keep that.')
   }
+  return notes.length ? notes.join(' ') : undefined
+}
+
+/** The owner's other bots: the only ones a bot may be allowed to message. */
+async function siblings(b: Pick<BotRow, 'id' | 'workspaceId' | 'ownerId'>) {
+  const rows = await getDb().select().from(bot).where(and(eq(bot.workspaceId, b.workspaceId), eq(bot.ownerId, b.ownerId), eq(bot.kind, 'bot')))
+  return rows.filter((o) => o.id !== b.id)
+}
+
+/**
+ * The bots a bot may message, as ids. A message is something a run acts on, and a bot acts
+ * with its owner's access, so a bot only messages bots of the same owner: nobody gets to
+ * put words in front of a teammate's bot by listing it here.
+ */
+async function cleanCanMessage(b: Pick<BotRow, 'id' | 'workspaceId' | 'ownerId'>, refs: string[] | null | undefined) {
+  if (!refs?.length) return null
+  const mine = await siblings(b)
+  const ids = refs.map((raw) => {
+    const key = String(raw ?? '').trim()
+    const hit = mine.find((o) => o.id === key) ?? mine.find((o) => o.name.toLowerCase() === key.toLowerCase())
+    if (hit) return hit.id
+    if (key === b.id) throw invalid("A bot can't message itself.")
+    throw invalid(
+      `"${key}" isn't another bot of the same owner.`,
+      mine.length ? `A bot can message its owner's other bots: ${mine.map((o) => o.name).join(', ')}.` : 'A bot can message its owner\'s other bots, and there are none yet.',
+    )
+  })
+  const out = [...new Set(ids)]
+  if (out.length > MAX_CAN_MESSAGE) throw invalid(`A bot can message at most ${MAX_CAN_MESSAGE} bots.`)
+  return out
+}
+
+/** The bots a bot may message right now: the ones on its list that still exist and still have its owner. */
+export async function messageTargets(b: Pick<BotRow, 'id' | 'workspaceId' | 'ownerId' | 'canMessage'>, among?: BotRow[]) {
+  const ids = b.canMessage ?? []
+  if (!ids.length) return []
+  return (among ?? (await siblings(b))).filter((o) => ids.includes(o.id))
+}
+
+/**
+ * Said when a message crosses from a private bot to a shared one or back, since the two
+ * are read by different people.
+ */
+function messageNote(b: Pick<BotRow, 'name' | 'visibility'>, targets: BotRow[]) {
+  const notes: string[] = []
+  const names = (list: BotRow[]) => list.map((o) => o.name).join(', ')
+  const shared = targets.filter((o) => o.visibility === 'team')
+  const own = targets.filter((o) => o.visibility !== 'team')
+  if (b.visibility !== 'team' && shared.length) notes.push(`${names(shared)} ${shared.length === 1 ? 'is' : 'are'} shared, so whatever ${b.name} sends ${shared.length === 1 ? 'it' : 'them'} shows in runs other people can read. Keep what is only yours out of those messages, in its instructions.`)
+  if (b.visibility === 'team' && own.length) notes.push(`${names(own)} ${own.length === 1 ? 'is' : 'are'} private and can use your /me space, and ${b.name} takes requests from the people it is shared with, so what they ask can end up in a message to ${own.length === 1 ? 'it' : 'them'}.`)
   return notes.length ? notes.join(' ') : undefined
 }
 
@@ -495,7 +571,7 @@ export async function getBot(actor: Actor, ref: string) {
   const general = isWorkspaceBot(b)
   await failStale(b.id)
   const runs = await getDb().select().from(botRun).where(eq(botRun.botId, b.id)).orderBy(desc(botRun.createdAt)).limit(30)
-  const [people, ai, memory, flows, slack, reach] = await Promise.all([
+  const [people, ai, memory, flows, slack, reach, mine] = await Promise.all([
     names([b.ownerId, ...(b.accessUsers ?? []), ...runs.map((r) => r.startedBy ?? '')]),
     aiSettings(b.workspaceId),
     // The bot's own notes live with its agent. Only its owner reads them.
@@ -503,9 +579,16 @@ export async function getBot(actor: Actor, ref: string) {
     import('./flows').then((f) => f.flowsRunningBot(actor, b)).catch(() => []),
     slackStatus(b),
     botConnections(b, actor),
+    general ? Promise.resolve([] as BotRow[]) : siblings(b),
   ])
+  const brief = (o: BotRow) => ({ id: o.id, name: o.name, icon: o.icon, description: o.description, enabled: o.enabled })
   return {
     ...botInfo(actor, b, people),
+    /** The bots it may send messages to with message_bot. All are its owner's. */
+    // Its owner's private bots stay out of what a teammate is shown.
+    canMessage: (await messageTargets(b, mine)).filter((o) => canSee(actor, o)).map(brief),
+    /** The bots that may send it messages, which wake it. */
+    messagedBy: mine.filter((o) => o.canMessage?.includes(b.id) && canSee(actor, o)).map(brief),
     instructions: b.instructions,
     tools: b.tools,
     allTools: toolNamesFor(scopeOf(b)),
@@ -609,6 +692,7 @@ export async function createBot(actor: Actor, input: BotInput) {
     shellInternet: input.shellInternet !== false,
     enabled: input.enabled !== false,
   } satisfies typeof bot.$inferInsert
+  const canMessage = await cleanCanMessage(values, input.canMessage)
 
   const [count] = await db.select({ n: sql<number>`count(*)` }).from(bot).where(and(eq(bot.workspaceId, actor.workspaceId), eq(bot.kind, 'bot')))
   if ((count?.n ?? 0) >= MAX_BOTS) throw new AppError('conflict', `This workspace already has ${MAX_BOTS} bots.`, { hint: 'Delete ones nobody uses with bot_delete.' })
@@ -619,7 +703,7 @@ export async function createBot(actor: Actor, input: BotInput) {
   const slack = input.slack ? await enableSlack(actor, { ...values, slackEnabled: false, slackConnectionId: null, slackTeamId: null, slackGroupId: null, slackHandle: null } as BotRow, { handle: input.slackHandle }) : undefined
   // The same for the channel it watches: one the app or its owner isn't in stops it too.
   const watching = input.slackWatch ? await watchChannel(actor, { workspaceId: actor.workspaceId, slackConnectionId: slack?.set.slackConnectionId ?? null }, input.slackWatch) : undefined
-  await db.insert(bot).values({ ...values, ...slack?.set, ...watching })
+  await db.insert(bot).values({ ...values, canMessage, ...slack?.set, ...watching })
   const hook = input.webhook ? await newWebhook(values.id) : undefined
   await (await agent(values.id)).sync()
   await logActivity(actor, 'bot_create', { details: { bot: name, botId: values.id, schedule: values.cron ? describeCron(values.cron, timezone) : 'on demand' }, audience: audienceOf(values) })
@@ -632,6 +716,7 @@ export async function createBot(actor: Actor, input: BotInput) {
     note: ai.key ? undefined : 'AI is not set up for this workspace yet, so runs will fail until an admin adds a Vercel AI Gateway key in Settings → AI.',
     slackNote: slack?.note,
     loginNote: visibility === 'team' ? await ownLoginNote(actor, values) : undefined,
+    messageNote: canMessage ? messageNote(values, await messageTargets({ ...values, canMessage })) : undefined,
   }
 }
 
@@ -642,11 +727,11 @@ export async function updateBot(actor: Actor, ref: string, input: BotInput) {
   const general = isWorkspaceBot(b)
   if (general) {
     // The workspace's own bot is everyone's to shape, but not to hide, schedule or point elsewhere.
-    const fixed = (['visibility', 'people', 'cron', 'webhook', 'slackWatch', 'paths'] as const).filter((k) => input[k] !== undefined)
+    const fixed = (['visibility', 'people', 'cron', 'webhook', 'slackWatch', 'paths', 'canMessage'] as const).filter((k) => input[k] !== undefined)
     if (fixed.length) {
       throw invalid(
         `${b.name} is the workspace's own bot, so its ${fixed.join(', ')} can't change.`,
-        'It is shared with everyone, works in /team and runs when someone asks it. For a schedule, a webhook or other access, make a separate bot with bot_create.',
+        'It is shared with everyone, works in /team and runs when someone asks it. For a schedule, a webhook, other access or messages to other bots, make a separate bot with bot_create.',
       )
     }
   }
@@ -669,6 +754,7 @@ export async function updateBot(actor: Actor, ref: string, input: BotInput) {
   }
   if (input.shell !== undefined) set.shell = input.shell
   if (input.shellInternet !== undefined) set.shellInternet = input.shellInternet
+  if (input.canMessage !== undefined) set.canMessage = await cleanCanMessage(b, input.canMessage)
   if (visibility !== b.visibility) {
     set.visibility = visibility
     // Its working folder is in the space it works in, so it gets a new one there on its next run.
@@ -714,7 +800,9 @@ export async function updateBot(actor: Actor, ref: string, input: BotInput) {
   // Said when who can read a team bot's runs changes or its connections do, not on every edit.
   const reshared = after.visibility !== b.visibility || JSON.stringify(after.accessUsers ?? null) !== JSON.stringify(b.accessUsers ?? null)
   const loginNote = !general && after.visibility === 'team' && (reshared || input.connections !== undefined) ? await ownLoginNote(actor, after, b) : undefined
-  return { ...(await getBot(actor, b.id)), runs: undefined, ...hook, slackNote, loginNote }
+  // Said when the list changes, or when sharing changes who reads the runs at either end.
+  const messageNoteText = !general && after.canMessage?.length && (input.canMessage !== undefined || after.visibility !== b.visibility) ? messageNote(after, await messageTargets(after)) : undefined
+  return { ...(await getBot(actor, b.id)), runs: undefined, ...hook, slackNote, loginNote, messageNote: messageNoteText }
 }
 
 export async function deleteBot(actor: Actor, ref: string) {
@@ -747,7 +835,7 @@ async function failStale(botId: string) {
 /**
  * A request is someone asking and waiting on the answer: an ask in Slack, or the
  * workspace's own bot asked from its page. Every other run is a job, the bot's
- * own work: a scheduled run, a webhook batch, messages from a channel it watches, a flow step, Run now.
+ * own work: a scheduled run, a webhook batch, messages from a channel it watches or from other bots, a flow step, Run now.
  */
 const isRequest = (b: BotRow, trigger: BotRunRow['trigger']) => trigger === 'slack' || (trigger === 'manual' && isWorkspaceBot(b))
 
@@ -912,6 +1000,68 @@ export async function askFromSlack(b: BotRow, ask: SlackAsk) {
 /** A message landed in the Slack channel the bot watches. Its agent runs now, or right after its current job. */
 export async function watchFromSlack(b: BotRow, message: SlackWatched) {
   return (await agent(b.id)).watchSlack(message)
+}
+
+// ------------------------------------------------------------------ messages between bots
+
+/**
+ * One bot's message to another, as it waits in the other's inbox. `startedBy` and `private`
+ * are the sending run's: the run it wakes is the same person's doing, and no more open.
+ */
+export type BotMessage = { key: string; from: string; fromId: string; runId: string; text: string; hops: number; startedBy: string | null; private: boolean }
+
+/** What a run woken by messages holds as its input. */
+export type BotMessages = { hops: number; messages: { from: string; fromId: string; runId: string; text: string }[] }
+
+export function readMessages(input: string | null): BotMessages {
+  try {
+    const v = JSON.parse(input ?? '') as BotMessages
+    if (v && Array.isArray(v.messages)) return { hops: Number(v.hops) || 1, messages: v.messages }
+  } catch {}
+  return { hops: 1, messages: [] }
+}
+
+/**
+ * message_bot: hand a message from the bot running `runId` to one of the bots it may
+ * message. The other bot wakes with it, now or after the job it is on, and works on its
+ * own. Nothing comes back unless it messages back, which takes its own allowlist.
+ */
+export async function sendBotMessage(from: BotRow, runId: string, to: unknown, message: unknown) {
+  const text = String(message ?? '').trim()
+  const ref = String(to ?? '').trim()
+  const targets = isWorkspaceBot(from) ? [] : await messageTargets(from)
+  if (!targets.length) throw forbidden("This bot isn't allowed to message any bots.", 'Its owner can list some on it (canMessage).')
+  const target = targets.find((o) => o.id === ref) ?? targets.find((o) => o.name.toLowerCase() === ref.toLowerCase())
+  if (!target) throw forbidden(`This bot isn't allowed to message "${ref}".`, `It may message: ${targets.map((o) => o.name).join(', ')}.`)
+  if (!text) throw invalid('Say what you are telling it.', 'The other bot sees only this message, so write it to stand on its own.')
+  if (text.length > MAX_MESSAGE_CHARS) throw new AppError('too_large', `Keep a message under ${MAX_MESSAGE_CHARS.toLocaleString()} characters.`, { hint: 'Write the long part to a doc both of you can read and send its path.' })
+  if (!target.enabled) throw new AppError('conflict', `${target.name} is paused, so it won't get this.`, { hint: target.pausedReason ?? 'Its owner can resume it.' })
+
+  const db = getDb()
+  const [run] = await db.select({ trigger: botRun.trigger, input: botRun.input, startedBy: botRun.startedBy, private: botRun.private }).from(botRun).where(and(eq(botRun.id, runId), eq(botRun.botId, from.id)))
+  if (!run) throw notFound('This run')
+  const hops = (run.trigger === 'bot' ? readMessages(run.input).hops : 0) + 1
+  if (hops > MAX_MESSAGE_HOPS) {
+    throw new AppError('conflict', `This run is already ${MAX_MESSAGE_HOPS} messages down a chain of bots messaging each other, so it can't send another.`, { hint: 'Finish the work here, and say in your reply what is left for the other bot.' })
+  }
+  const [sent] = await db.select({ n: sql<number>`count(*)` }).from(botRunEvent).where(and(eq(botRunEvent.runId, runId), eq(botRunEvent.name, 'message_bot'), eq(botRunEvent.ok, true)))
+  if ((sent?.n ?? 0) >= MAX_MESSAGES_PER_RUN) throw new AppError('conflict', `A run sends at most ${MAX_MESSAGES_PER_RUN} messages.`, { hint: 'Put what is left in one doc and say where it is in your reply.' })
+  const [recent] = await db
+    .select({ n: sql<number>`count(*)` })
+    .from(botRun)
+    .where(and(eq(botRun.botId, target.id), eq(botRun.trigger, 'bot'), sql`${botRun.createdAt} > ${Date.now() - 3600_000}`))
+  if ((recent?.n ?? 0) >= MAX_MESSAGE_RUNS_PER_HOUR) {
+    throw new AppError('conflict', `${target.name} already ran ${MAX_MESSAGE_RUNS_PER_HOUR} times from other bots' messages in the last hour.`, { hint: 'Leave it for now and say so in your reply.' })
+  }
+
+  const msg: BotMessage = { key: newId('bmsg'), from: from.name, fromId: from.id, runId, text, hops, startedBy: run.startedBy, private: run.private }
+  const r = await (await agent(target.id)).receive(msg)
+  if (r.status === 'full') throw new AppError('conflict', `${target.name} has too many messages waiting already.`, { hint: 'Leave it for now and say so in your reply.' })
+  const back = target.canMessage?.includes(from.id)
+  return [
+    r.status === 'started' ? `Sent. ${target.name} started a run with your message.` : `Sent. ${target.name} is busy, so it takes your message on its next run.`,
+    `It works on its own and sees nothing of this run but the message. ${back ? 'If it messages you back, that starts a new run of you later: nothing more arrives in this one, so do not wait.' : "It can't message you back, so nothing comes back here. Do not wait for it."}`,
+  ].join(' ')
 }
 
 // ------------------------------------------------------------------ bots as flow steps

@@ -39,6 +39,7 @@ export function botRunStart(r: { trigger: string; startedBy: string | null }) {
   if (r.trigger === 'flow') return 'from a flow'
   if (r.trigger === 'slack') return `in Slack by ${r.startedBy ?? 'someone'}`
   if (r.trigger === 'watch') return 'by a message in the Slack channel it watches'
+  if (r.trigger === 'bot') return 'by a message from another bot'
   return `by ${r.startedBy ?? 'someone'}`
 }
 

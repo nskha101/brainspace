@@ -1,7 +1,7 @@
 import { Link, createFileRoute, useRouter } from '@tanstack/react-router'
 import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
-import { AlertTriangle, AtSign, BookOpen, Bot, CalendarClock, ChevronRight, Copy, Database, Eye, FileText, KeyRound, Lock, MoreHorizontal, Pause, Pencil, Play, Plug, ShieldCheck, Sparkles, SquareTerminal, Trash2, Users, Webhook, Workflow, Wrench } from 'lucide-react'
+import { AlertTriangle, AtSign, BookOpen, Bot, CalendarClock, MessagesSquare, ChevronRight, Copy, Database, Eye, FileText, KeyRound, Lock, MoreHorizontal, Pause, Pencil, Play, Plug, ShieldCheck, Sparkles, SquareTerminal, Trash2, Users, Webhook, Workflow, Wrench } from 'lucide-react'
 import { botDeleteFn, botFn, botRunFn, botUpdateFn } from '../lib/api'
 import { Badge, Button, CopyField, Field, Input, ItemIcon, Menu, MenuItem, Modal, Textarea } from '../components/ui'
 import { RunStatus, duration, when } from '../components/FlowForms'
@@ -177,6 +177,29 @@ function ToolsSection({ b }: { b: BotData }) {
         <p className="mt-2 text-[13px] text-ink-3">Off. It can't run commands or code.{b.canEdit && ' Turn it back on under Edit, in model and access.'}</p>
       )}
 
+      {!general && (b.canMessage.length > 0 || b.messagedBy.length > 0 || b.canEdit) && (
+        <>
+          <h3 className="mt-5 text-[12px] font-medium tracking-wide text-ink-3 uppercase">Other bots</h3>
+          <div className="mt-2 flex items-start gap-2 text-[13px]">
+            <MessagesSquare className={cn('mt-0.5 size-3.5 shrink-0', b.canMessage.length || b.messagedBy.length ? 'text-ink-2' : 'text-ink-3')} />
+            <div className="space-y-1 text-ink-2">
+              {b.canMessage.length > 0 ? (
+                <p>
+                  Can message <BotLinks bots={b.canMessage} />. A message wakes that bot, which acts on it under its own instructions.
+                </p>
+              ) : (
+                <p className="text-ink-3">It can't message any other bot.{b.canEdit && ' Pick some under Edit.'}</p>
+              )}
+              {b.messagedBy.length > 0 && (
+                <p>
+                  Gets messages from <BotLinks bots={b.messagedBy} />.
+                </p>
+              )}
+            </div>
+          </div>
+        </>
+      )}
+
       <h3 className="mt-5 text-[12px] font-medium tracking-wide text-ink-3 uppercase">Brainspace tools</h3>
       <div className="mt-2 grid gap-x-6 gap-y-3 sm:grid-cols-2">
         {toolGroups(b.allTools).map((g) => {
@@ -205,6 +228,24 @@ function ToolsSection({ b }: { b: BotData }) {
         })}
       </div>
     </section>
+  )
+}
+
+/** Bots by name, each linking to its page: "Triage, Billing and Digest". */
+function BotLinks({ bots }: { bots: { id: string; name: string; icon: string | null; enabled: boolean }[] }) {
+  return (
+    <>
+      {bots.map((o, i) => (
+        <span key={o.id}>
+          {i > 0 && (i === bots.length - 1 ? ' and ' : ', ')}
+          <Link to="/app/bots/$botId" params={{ botId: o.id }} className="font-medium text-ink underline decoration-line-2 underline-offset-2 hover:decoration-ink">
+            {o.icon ? `${o.icon} ` : ''}
+            {o.name}
+          </Link>
+          {!o.enabled && <span className="text-ink-3"> (paused)</span>}
+        </span>
+      ))}
+    </>
   )
 }
 
@@ -551,7 +592,7 @@ function BotPage() {
           <p className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[14px] text-ink-2">
             <span className="inline-flex items-center gap-1.5">
               <CalendarClock className="size-4 text-ink-3" />
-              {general ? 'Runs when someone asks' : (b.schedule ?? (b.webhook || b.slackWatch || b.slackInfo.enabled ? 'No schedule' : b.flows.length ? `Runs in ${b.flows.map((f) => f.name).join(', ')}` : 'Runs when asked'))}
+              {general ? 'Runs when someone asks' : (b.schedule ?? (b.webhook || b.slackWatch || b.slackInfo.enabled || b.messagedBy.length ? 'No schedule' : b.flows.length ? `Runs in ${b.flows.map((f) => f.name).join(', ')}` : 'Runs when asked'))}
             </span>
             {b.webhook && (
               <span className="inline-flex items-center gap-1.5 text-ink-3">
@@ -561,6 +602,11 @@ function BotPage() {
             {b.slackWatch && (
               <span className="inline-flex items-center gap-1.5 text-ink-3">
                 <Eye className="size-3.5" /> Watches {watchedChannel(b.slackWatch)} in Slack
+              </span>
+            )}
+            {b.messagedBy.length > 0 && (
+              <span className="inline-flex items-center gap-1.5 text-ink-3">
+                <MessagesSquare className="size-3.5" /> Wakes on messages from {b.messagedBy.length === 1 ? b.messagedBy[0]!.name : `${b.messagedBy.length} bots`}
               </span>
             )}
             {b.slackInfo.enabled && (

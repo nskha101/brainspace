@@ -118,6 +118,17 @@ function RunPage() {
       // Keep it as one block.
     }
   }
+  // A run woken by other bots holds their messages, each with who sent it.
+  let senders: string[] = []
+  if (r.input && r.trigger === 'bot') {
+    try {
+      const { messages } = JSON.parse(r.input) as { messages: { from: string; text: string }[] }
+      inputs = messages.map((m) => m.text)
+      senders = messages.map((m) => m.from)
+    } catch {
+      // Keep it as one block.
+    }
+  }
 
   // The bot's own steps in order, with each subagent's steps gathered under its name where it started.
   // Subagents run at the same time, so their events arrive interleaved.
@@ -194,12 +205,15 @@ function RunPage() {
       {inputs.length > 0 && (
         <div className="mt-5 rounded-lg border border-line bg-paper/60 p-4 text-[13.5px]">
           <div className="text-[12px] font-medium text-ink-3">
-            {r.trigger === 'webhook' ? (inputs.length === 1 ? 'The event that woke it' : `The ${inputs.length} events that woke it`) : r.trigger === 'watch' ? (inputs.length === 1 ? 'The Slack message that woke it' : `The ${inputs.length} Slack messages that woke it`) : r.trigger === 'slack' ? 'Where it was asked, and the conversation around it' : 'What the flow passed'}
+            {r.trigger === 'webhook' ? (inputs.length === 1 ? 'The event that woke it' : `The ${inputs.length} events that woke it`) : r.trigger === 'watch' ? (inputs.length === 1 ? 'The Slack message that woke it' : `The ${inputs.length} Slack messages that woke it`) : r.trigger === 'slack' ? 'Where it was asked, and the conversation around it' : r.trigger === 'bot' ? (inputs.length === 1 ? `The message ${senders[0] ?? 'another bot'} sent it` : `The ${inputs.length} messages other bots sent it`) : 'What the flow passed'}
           </div>
           {inputs.map((text, i) => (
-            <pre key={i} className="mt-2 max-h-64 overflow-auto rounded-md bg-sheet p-3 font-mono text-[12px] whitespace-pre-wrap text-ink-2">
-              {pretty(text)}
-            </pre>
+            <div key={i}>
+              {senders.length > 1 && <div className="mt-3 text-[12px] text-ink-3">From {senders[i]}</div>}
+              <pre className="mt-2 max-h-64 overflow-auto rounded-md bg-sheet p-3 font-mono text-[12px] whitespace-pre-wrap text-ink-2">
+                {pretty(text)}
+              </pre>
+            </div>
           ))}
         </div>
       )}
