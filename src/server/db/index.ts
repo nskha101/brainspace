@@ -2,11 +2,15 @@ import { drizzle } from 'drizzle-orm/d1'
 import * as authSchema from './auth-schema'
 import * as appSchema from './app-schema'
 import { getEnv } from '../env'
+import { retryingD1 } from './retry'
 
 export const schema = { ...authSchema, ...appSchema }
 
+/** The database binding. Reads through it are retried when D1 blips (see ./retry). */
+export const d1 = () => retryingD1(getEnv().DB)
+
 export function createDb(d1: D1Database) {
-  return drizzle(d1)
+  return drizzle(retryingD1(d1))
 }
 
 export type Db = ReturnType<typeof createDb>
@@ -30,18 +34,18 @@ export type Batchable = DrizzleQuery | D1PreparedStatement
  * batch() can't mix in raw statements (we need those for the FTS index).
  */
 export async function batch(items: Batchable[]) {
-  const d1 = getEnv().DB
+  const db = d1()
   const stmts = items.map((i) => {
     if ('toSQL' in i) {
       const q = i.toSQL()
-      return d1.prepare(q.sql).bind(...q.params)
+      return db.prepare(q.sql).bind(...q.params)
     }
     return i
   })
   if (!stmts.length) return []
-  return d1.batch(stmts)
+  return db.batch(stmts)
 }
 
 export function raw(sqlText: string, ...params: unknown[]) {
-  return getEnv().DB.prepare(sqlText).bind(...params)
+  return d1().prepare(sqlText).bind(...params)
 }

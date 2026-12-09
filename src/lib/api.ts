@@ -20,7 +20,12 @@ async function run<T>(fn: () => Promise<T>): Promise<T> {
     if (err instanceof AppError) {
       throw new Error(err.hint && err.code !== 'forbidden' ? `${err.message} ${err.hint}` : err.message)
     }
-    console.error('[api]', err)
+    const { errorChain } = await import('../server/db/retry')
+    console.error(`[api] ${errorChain(err)}`, err)
+    // A database failure names its SQL. Hide that, and answer 503 so the browser tries a read again (src/start.ts).
+    if (err instanceof Error && (err.name === 'DrizzleQueryError' || err.message.startsWith('Failed query:'))) {
+      throw Object.assign(new Error("Brainspace couldn't reach its database for a moment. Try again."), { status: 503 })
+    }
     throw err
   }
 }

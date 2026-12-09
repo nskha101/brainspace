@@ -1,7 +1,7 @@
 import { and, eq, inArray, isNull } from 'drizzle-orm'
 import type { Actor } from '../actor'
 import { TEAM } from '../actor'
-import { batch, getDb, node, nodeText, raw } from '../db'
+import { batch, d1, getDb, node, nodeText, raw } from '../db'
 import { getEnv } from '../env'
 import { displayPath } from '../paths'
 import { accessView, canSee } from './access'
@@ -66,9 +66,8 @@ export function ftsStatements(n: IndexableNode, fileText?: string | null) {
 
 export async function ftsDelete(nodeIds: string[]) {
   if (!nodeIds.length) return
-  const env = getEnv()
-  const stmts = nodeIds.map((id) => env.DB.prepare('DELETE FROM node_fts WHERE node_id = ?').bind(id))
-  for (let i = 0; i < stmts.length; i += 50) await env.DB.batch(stmts.slice(i, i + 50))
+  const stmts = nodeIds.map((id) => d1().prepare('DELETE FROM node_fts WHERE node_id = ?').bind(id))
+  for (let i = 0; i < stmts.length; i += 50) await d1().batch(stmts.slice(i, i + 50))
 }
 
 export async function ftsReindex(nodes: IndexableNode[]) {
@@ -196,7 +195,7 @@ export async function search(
       const fq = ftsQuery(query, m)
       if (!fq) break
       const placeholders = spaces.map(() => '?').join(',')
-      const res = await env.DB.prepare(
+      const res = await d1().prepare(
         `SELECT node_id, bm25(node_fts, 0, 0, 0, 8.0, 4.0, 1.0) AS rank,
                 snippet(node_fts, 5, '**', '**', '…', 24) AS snip
          FROM node_fts
