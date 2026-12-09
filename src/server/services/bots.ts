@@ -933,7 +933,21 @@ export async function addEvent(
   runId: string,
   e: { kind: 'say' | 'think' | 'tool' | 'subagent' | 'note'; agent?: string | null; name?: string | null; input?: string | null; output?: string | null; ok?: boolean },
 ) {
-  await getDb().insert(botRunEvent).values({ runId, kind: e.kind, agent: e.agent ?? null, name: e.name ?? null, input: clip(e.input), output: clip(e.output), ok: e.ok !== false })
+  const row = { runId, kind: e.kind, agent: e.agent ?? null, name: e.name ?? null, input: clip(e.input), output: clip(e.output), ok: e.ok !== false }
+  // A step is the run's log, not its work. The database can refuse a write for a moment under load,
+  // and a run shouldn't fail over one lost line: try a few times, then go on without it.
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await getDb().insert(botRunEvent).values(row)
+      break
+    } catch (err) {
+      if (attempt >= 3) {
+        console.error('[bots] run event not saved', runId, e.kind, (err as Error).message)
+        return
+      }
+      await new Promise((r) => setTimeout(r, 250 * attempt))
+    }
+  }
   notify(b, 'bot_run_event')
 }
 
