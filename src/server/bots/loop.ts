@@ -22,6 +22,41 @@ export type Said = { text: string; images?: ToolImage[] }
 
 export type OwnTools = Record<string, (args: Record<string, unknown>) => Promise<string>>
 
+/**
+ * Where a run's loop has got to, saved after every step so a run the platform restarted
+ * (a deploy, or Cloudflare moving the bot) can pick up from here instead of starting over.
+ * `pending` holds the tool calls the last turn asked for that have no result yet.
+ */
+export type LoopCheckpoint = {
+  messages: ToolMessage[]
+  turn: number
+  elapsed: number
+  seen: number
+  pending: { id: string; name: string }[]
+}
+
+/** A checkpoint has to fit in one row of the agent's SQLite. Past this, older tool results are cut. */
+const MAX_CHECKPOINT_CHARS = 1_500_000
+
+/** A checkpoint without pictures (they come back as a note) and, if it's still too big, with older tool results cut short. */
+export function compactCheckpoint(c: LoopCheckpoint): LoopCheckpoint {
+  const messages = c.messages.map((m) =>
+    Array.isArray(m.content)
+      ? { ...m, content: m.content.map((p) => (p.type === 'text' ? p.text : '[An image was here. It was left out when the run was saved, so it is not shown again.]')).join('\n\n') }
+      : m,
+  ) as ToolMessage[]
+  let size = JSON.stringify(messages).length
+  // Keep the newest results whole; the model has already read the older ones.
+  for (let i = 0; i < messages.length - 6 && size > MAX_CHECKPOINT_CHARS; i++) {
+    const m = messages[i]!
+    if (m.role === 'tool' && typeof m.content === 'string' && m.content.length > 1500) {
+      size -= m.content.length - 1500
+      messages[i] = { ...m, content: `${m.content.slice(0, 1500)}\n[Cut when the run was saved.]` }
+    }
+  }
+  return { ...c, messages }
+}
+
 export function errorText(err: unknown) {
   if (err instanceof AppError) return err.hint ? `${err.message} ${err.hint}` : err.message
   if (err && typeof err === 'object' && 'issues' in err && Array.isArray((err as { issues: unknown }).issues)) {
@@ -47,6 +82,10 @@ export async function runLoop(opts: {
   onStep?: (steps: Step[]) => Promise<void>
   /** What the person who asked has added since the last time this was called, as messages for the model. It must not throw. */
   more?: () => Promise<(string | Said)[]>
+  /** Saves where the loop has got to, after every step. Synchronous; it must not throw. */
+  checkpoint?: (c: LoopCheckpoint) => void
+  /** Pick up a run the platform restarted, from its last checkpoint, instead of starting over. */
+  resume?: LoopCheckpoint
 }): Promise<string> {
   const { bot, runId } = opts
   const [run] = await getDb().select({ startedBy: botRun.startedBy, flowRunId: botRun.flowRunId }).from(botRun).where(eq(botRun.id, runId))
@@ -54,7 +93,7 @@ export async function runLoop(opts: {
   const guest = !isWorkspaceBot(bot) && !!run?.startedBy && run.startedBy !== bot.ownerId
   const scope = { ...scopeOf(bot), runId, guest, slackBlock: await slackBlockFor(opts.actor, bot, { guest, flowRunId: run?.flowRunId ?? null }) }
   const tools = toolSpecs(scope, { subagent: !!opts.subagent })
-  let seen = 0
+  let seen = opts.resume?.seen ?? 0
   /** What someone sent, as a message for the model, with as many of its pictures as the run still has room for. */
   const said = async (s: string | Said): Promise<ToolMessage> => {
     const { text, images = [] } = typeof s === 'string' ? { text: s } : s
@@ -73,15 +112,36 @@ export async function runLoop(opts: {
       ],
     }
   }
-  const messages: ToolMessage[] = [{ role: 'system', content: opts.system }, await said({ text: opts.task, images: opts.images })]
-  const started = Date.now()
+  const resume = opts.resume
+  const messages: ToolMessage[] = resume ? [...resume.messages] : [{ role: 'system', content: opts.system }, await said({ text: opts.task, images: opts.images })]
+  if (resume) {
+    // The calls the last turn asked for that never came back: say so, rather than pretend they ran or didn't.
+    for (const p of resume.pending) {
+      messages.push({
+        role: 'tool',
+        tool_call_id: p.id,
+        content: `No result: the bot restarted while this call (${p.name}) was running. It may or may not have taken effect. Check before you make it again.`,
+      })
+    }
+    messages.push({ role: 'user', content: 'The bot restarted in the middle of this run (a deploy, or the platform moving it). Pick up where you left off: the conversation above is everything so far.' })
+  }
+  // The time budget counts only time spent working, so a restart doesn't eat into it.
+  const started = Date.now() - (resume?.elapsed ?? 0)
   const turns = opts.subagent ? MAX_SUBAGENT_TURNS : MAX_TURNS
   const agent = opts.subagent ?? null
+  const save = (turn: number, pending: { id: string; name: string }[]) => {
+    try {
+      opts.checkpoint?.(compactCheckpoint({ messages, turn, elapsed: Date.now() - started, seen, pending: pending.map((c) => ({ id: c.id, name: c.name })) }))
+    } catch (err) {
+      console.warn('[bots] checkpoint not saved', runId, (err as Error).message)
+    }
+  }
 
-  for (let turn = 0; turn < turns; turn++) {
+  for (let turn = resume ? resume.turn + 1 : 0; turn < turns; turn++) {
     if ((await runStatus(runId)) !== 'running') throw new AppError('conflict', 'The run was cancelled.')
     const last = turn === turns - 1 || Date.now() - started > BUDGET_MS
     for (const added of (await opts.more?.()) ?? []) messages.push(await said(added))
+    save(turn - 1, [])
     if (last) messages.push({ role: 'user', content: 'You are out of time for this run. Do not call any more tools. Say what you finished and what is left.' })
     const res = await chatTools(bot.workspaceId, { model: opts.model, messages, tools: last ? [] : tools })
     await addUsage(runId, res.tokens, res.cachedTokens)
@@ -103,6 +163,8 @@ export async function runLoop(opts: {
       content: res.text || null,
       tool_calls: res.calls.map((c) => ({ id: c.id, type: 'function', function: { name: c.name, arguments: c.arguments } })),
     })
+    // From here until each result is in, a restart leaves these calls in doubt.
+    save(turn, res.calls)
     await opts.onStep?.(
       res.calls.map((c) => {
         let args: Record<string, unknown> = {}
@@ -143,6 +205,7 @@ export async function runLoop(opts: {
       // Subagents report through their own event.
       if (call.name !== 'run_subagents') await addEvent(bot, runId, { kind: 'tool', agent, name: call.name, input: call.arguments, output, ok })
       messages.push({ role: 'tool', tool_call_id: call.id, content: output })
+      save(turn, res.calls.slice(res.calls.indexOf(call) + 1))
     }
     if (pictures.length) {
       seen += pictures.length

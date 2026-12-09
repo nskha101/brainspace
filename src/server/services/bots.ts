@@ -821,12 +821,25 @@ export async function deleteBot(actor: Actor, ref: string) {
 
 // ------------------------------------------------------------------ runs
 
-/** Mark runs that never finished (the agent was evicted mid-run) so they don't block the next one. */
+/**
+ * Mark runs that never finished (the agent was evicted mid-run and couldn't pick them up) so they
+ * don't block the next one. A run counts as lost when it is old and has done nothing for as long:
+ * one that was picked up again after a restart can be older and still working.
+ */
 async function failStale(botId: string) {
+  const cutoff = Date.now() - STALE_RUN_MS
   const lost = await getDb()
     .update(botRun)
     .set({ status: 'failed', error: 'The run stopped before it finished.', finishedAt: new Date() })
-    .where(and(eq(botRun.botId, botId), inArray(botRun.status, ['queued', 'running']), sql`${botRun.createdAt} < ${Date.now() - STALE_RUN_MS}`))
+    .where(
+      and(
+        eq(botRun.botId, botId),
+        inArray(botRun.status, ['queued', 'running']),
+        sql`${botRun.createdAt} < ${cutoff}`,
+        // Plain names: drizzle drops table names from columns in an update, which would make bot_run.id ambiguous here.
+        sql`not exists (select 1 from bot_run_event e where e.run_id = bot_run.id and e.at >= ${cutoff})`,
+      ),
+    )
     .returning({ id: botRun.id, flowRunId: botRun.flowRunId })
   if (lost.length) await getDb().update(bot).set({ lastStatus: 'failed' }).where(and(eq(bot.id, botId), inArray(bot.lastRunId, lost.map((r) => r.id))))
   for (const r of lost) await tellFlow(r, 'failed')

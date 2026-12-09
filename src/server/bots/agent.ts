@@ -1,4 +1,4 @@
-import { Agent } from 'agents'
+import { Agent, type FiberContext, type FiberRecoveryContext } from 'agents'
 import { and, eq, inArray } from 'drizzle-orm'
 import { botRun, botRunEvent, getDb, user } from '../db'
 import { logActivity } from '../services/activity'
@@ -17,6 +17,7 @@ import {
   nextRunFor,
   pauseBot,
   readMessages,
+  runStatus,
   sendBotMessage,
   setNextRun,
   type BotMessage,
@@ -25,7 +26,7 @@ import {
 import { describeCron } from '../services/flows'
 import type { SlackAsk, SlackWatched } from '../services/slack-bots'
 import { appLink } from '../env'
-import { errorText, runLoop, type OwnTools } from './loop'
+import { errorText, runLoop, type LoopCheckpoint, type OwnTools } from './loop'
 import { stepLabel, type Step } from './progress'
 import { SHELL_TOOL_NAMES, stopSandbox } from './shell'
 import { currentRole, ownerCanUseSlack, postInThread, refusal, showProgress, slackPictures, working } from '../services/slack-bots'
@@ -41,6 +42,13 @@ import { slackAppFor } from '../services/connections'
  */
 
 type State = { memory: string }
+
+/** What a run's fiber saves as it goes: where its loop has got to, and how many times it has been picked up already. */
+type RunSnapshot = { runId: string; loop: LoopCheckpoint; resumes: number }
+/** A run picked up more often than this is failed instead: something keeps killing it. */
+const MAX_RESUMES = 3
+/** A run older than this isn't picked up again. What it was doing is likely stale. */
+const MAX_RESUME_AGE_MS = 2 * 3600_000
 
 const MAX_MEMORY = 4000
 const MAX_SUBAGENTS = 4
@@ -306,12 +314,12 @@ export class BrainBot extends Agent<Env, State> {
     }
     const runId = await beginRun(b, { trigger: 'schedule' })
     // Null means its last job is still going: skip this slot.
-    if (runId) void this.runFiber(`run:${runId}`, () => this.execute(runId))
+    if (runId) void this.runFiber(`run:${runId}`, (fiber) => this.execute(runId, fiber))
   }
 
   /** Start a run that was recorded by the service. Returns at once; the run carries on here. */
   async start(runId: string) {
-    void this.runFiber(`run:${runId}`, () => this.execute(runId))
+    void this.runFiber(`run:${runId}`, (fiber) => this.execute(runId, fiber))
   }
 
   /** The run's row is already marked cancelled, which stops the loop at its next turn. This stops its subagents too. */
@@ -504,7 +512,7 @@ export class BrainBot extends Agent<Env, State> {
       // A request with no waiting message yet: one that was a follow-up, or whose first post Slack refused.
       const placeholder = next.placeholder ?? (await postInThread(b, ask, working('On it')).catch(() => null))
       this.sql`update slack_ask set state = 'running', run_id = ${runId}, placeholder = ${placeholder} where id = ${next.id}`
-      void this.runFiber(`run:${runId}`, () => this.execute(runId))
+      void this.runFiber(`run:${runId}`, (fiber) => this.execute(runId, fiber))
       going.add(placeOf(ask))
     }
   }
@@ -605,11 +613,33 @@ export class BrainBot extends Agent<Env, State> {
     await this.drain()
   }
 
-  /** The agent restarted in the middle of a run. Close the run, say so wherever it was asked, and move on. */
-  async onFiberRecovered(ctx: { name: string }) {
+  /**
+   * The agent restarted in the middle of a run: a deploy, or Cloudflare moving it. If the run saved
+   * where it had got to, pick it up from there. Otherwise close it, say so wherever it was asked, and move on.
+   */
+  async onFiberRecovered(ctx: FiberRecoveryContext) {
     const runId = ctx.name.startsWith('run:') ? ctx.name.slice(4) : null
     if (!runId) return
     const b = await loadBot(this.name)
+    const snap = ctx.snapshot as RunSnapshot | null
+    if (b && snap?.loop && snap.runId === runId && (await this.canResume(b, runId, snap))) {
+      // Subagents it was waiting on can't report to a run that restarted. Their task shows as cut off.
+      for (let i = 0; i < MAX_SUBAGENTS; i++) {
+        if (this.dynamicAgents.has(BrainBotWorker, `${runId}-${i}`)) this.dynamicAgents.abort(BrainBotWorker, `${runId}-${i}`, new Error('The run restarted.'))
+      }
+      const cut = snap.loop.pending.map((p) => p.name)
+      await addEvent(b, runId, {
+        kind: 'note',
+        output: `The bot restarted in the middle of this run (a deploy, or Cloudflare moving it) and picked up where it left off.${cut.length ? ` The call it was making (${cut.join(', ')}) may or may not have gone through; it was told to check before repeating it.` : ''}`,
+      }).catch(() => {})
+      const next: RunSnapshot = { ...snap, resumes: snap.resumes + 1 }
+      void this.runFiber(`run:${runId}`, (fiber) => {
+        // Saved at once, so a restart before the first new step still finds where to pick up.
+        fiber.stash(next)
+        return this.execute(runId, fiber, next)
+      })
+      return
+    }
     if (b) await finishRun(b, runId, { status: 'failed', error: 'The bot restarted in the middle of this run. Ask again.' }).catch(() => {})
     await this.endSandbox(runId, true)
     await this.answerSlack(runId).catch(() => {})
@@ -646,7 +676,7 @@ export class BrainBot extends Agent<Env, State> {
     const runId = await beginRun(b, { trigger: 'webhook', input: JSON.stringify(rows.map((r) => r.body)) })
     if (!runId) return null
     this.sql`delete from inbox where id <= ${rows[rows.length - 1]!.id}`
-    void this.runFiber(`run:${runId}`, () => this.execute(runId))
+    void this.runFiber(`run:${runId}`, (fiber) => this.execute(runId, fiber))
     return runId
   }
 
@@ -699,7 +729,7 @@ export class BrainBot extends Agent<Env, State> {
     const runId = await beginRun(b, { trigger: 'watch', startedBy: b.ownerId, input: JSON.stringify(rows.map((r) => r.body)), private: rows.some((r) => r.private) })
     if (!runId) return
     this.sql`update watch_inbox set taken = 1 where taken = 0 and id <= ${rows[rows.length - 1]!.id}`
-    void this.runFiber(`run:${runId}`, () => this.execute(runId))
+    void this.runFiber(`run:${runId}`, (fiber) => this.execute(runId, fiber))
   }
 
   /**
@@ -755,7 +785,7 @@ export class BrainBot extends Agent<Env, State> {
     const runId = await beginRun(b, { trigger: 'bot', startedBy: first.startedBy, input: JSON.stringify(input), private: first.private })
     if (!runId) return
     this.sql`update bot_inbox set taken = 1 where taken = 0 and id <= ${rows[rows.length - 1]!.id}`
-    void this.runFiber(`run:${runId}`, () => this.execute(runId))
+    void this.runFiber(`run:${runId}`, (fiber) => this.execute(runId, fiber))
   }
 
   /** The bot was deleted: drop its schedule, memory and storage. */
@@ -771,9 +801,17 @@ export class BrainBot extends Agent<Env, State> {
     await this.destroy()
   }
 
-  private async execute(runId: string) {
+  /** Whether a restarted run should be picked up: still marked running, not too old, not picked up too often, bot still on. */
+  private async canResume(b: BotRow, runId: string, snap: RunSnapshot) {
+    if (!b.enabled || snap.resumes >= MAX_RESUMES) return false
+    if ((await runStatus(runId)) !== 'running') return false
+    const [r] = await getDb().select({ createdAt: botRun.createdAt }).from(botRun).where(eq(botRun.id, runId))
+    return !!r && Date.now() - r.createdAt.getTime() < MAX_RESUME_AGE_MS
+  }
+
+  private async execute(runId: string, fiber?: FiberContext, resume?: RunSnapshot) {
     try {
-      await this.runOnce(runId)
+      await this.runOnce(runId, fiber, resume)
     } finally {
       await this.endSandbox(runId)
       // A Slack request gets its answer however the run ended, even one cancelled before it started.
@@ -783,7 +821,7 @@ export class BrainBot extends Agent<Env, State> {
     }
   }
 
-  private async runOnce(runId: string) {
+  private async runOnce(runId: string, fiber?: FiberContext, resume?: RunSnapshot) {
     let b = await loadBot(this.name)
     if (!b) return
     const [run] = await getDb().select().from(botRun).where(eq(botRun.id, runId))
@@ -792,7 +830,8 @@ export class BrainBot extends Agent<Env, State> {
       const actor = await botActor(b, run.startedBy)
       const ai = await aiSettings(b.workspaceId)
       const model = b.model ?? ai.model
-      if (!(await markRunning(b, runId, model))) return
+      // A run being picked up after a restart is already marked running; a new one has to claim its turn.
+      if (resume ? (await runStatus(runId)) !== 'running' : !(await markRunning(b, runId, model))) return
       // A bot with a shell keeps what it wants between runs in its working folder. Without one it still runs.
       const row = b
       b = await ensureWorkDir({ ...actor }, row).catch((err) => {
@@ -820,7 +859,7 @@ export class BrainBot extends Agent<Env, State> {
       }
       const { onStep, more } = run.trigger === 'slack' ? this.slackRun(b, runId) : {}
       // The screenshots on the message, and in the thread it was asked in, go to the model with the request.
-      const fromSlack = run.trigger === 'slack' ? await slackPictures(b, run.input).catch(() => null) : null
+      const fromSlack = run.trigger === 'slack' && !resume ? await slackPictures(b, run.input).catch(() => null) : null
       if (fromSlack?.images.length) {
         await addEvent(b, runId, { kind: 'note', output: `Came with ${fromSlack.images.length === 1 ? 'an image' : `${fromSlack.images.length} images`} from Slack: ${fromSlack.images.map((p) => p.name ?? 'image').join(', ')}` }).catch(() => {})
       }
@@ -837,6 +876,9 @@ export class BrainBot extends Agent<Env, State> {
         own,
         onStep,
         more,
+        // Where the run has got to, saved after every step, so a restart can pick it up from there.
+        checkpoint: fiber ? (loop) => fiber.stash({ runId, loop, resumes: resume?.resumes ?? 0 } satisfies RunSnapshot) : undefined,
+        resume: resume?.loop,
       })
       const done = await finishRun(b, runId, { status: 'succeeded', summary })
       // One activity row per run, written at the end. The run page has every step, so the calls

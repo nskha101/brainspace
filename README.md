@@ -117,10 +117,15 @@ Schema changes: edit `src/server/db/app-schema.ts`, then `bun run db:generate`. 
 ## Deploying
 
 ```sh
-bun run deploy   # skills, build, remote D1 migrations, wrangler deploy
+bun run deploy   # skills, build, remote D1 migrations, wait for working bot runs, wrangler deploy
 ```
 
-A bot that is mid-run keeps the code it started with. The deploy gives running bots 12 minutes, a little longer than a run can last, before they are moved to the new code, so a deploy never cuts a run short. To move them at once, deploy the same version again with `npx wrangler versions deploy <version>@100% --durable-objects-code-update-mode immediate`.
+A bot that is mid-run keeps the code it started with. The deploy gives running bots 12 minutes before they are moved to the new code, but that doesn't always save a run: several deploys in a row, or Cloudflare restarting a bot on its own (it does, about once or twice a day), still cut one off. Two things cover that:
+
+- Before `wrangler deploy`, `scripts/wait-for-idle-bots.mjs` waits for bot runs that did something in the last five minutes to finish, for up to 15 minutes (`DEPLOY_WAIT_MINUTES`), then deploys anyway. `DEPLOY_NOW=1 bun run deploy` skips the wait.
+- A run saves where its loop has got to after every step (`ctx.stash()` in its fiber, see `src/server/bots/loop.ts`). After a restart, `onFiberRecovered` picks it up from there. A tool call that was in flight is reported to the model as "may or may not have taken effect" so it checks before repeating it. A run is picked up at most three times, and not when it is over two hours old.
+
+To move running bots to new code at once, deploy the same version again with `npx wrangler versions deploy <version>@100% --durable-objects-code-update-mode immediate`.
 
 Secrets live in the Worker (`wrangler secret put`): `BETTER_AUTH_SECRET`, `ENCRYPTION_KEY`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `RESEND_API_KEY`, `SLACK_BOT_TOKEN`, `SLACK_CLIENT_ID` and `SLACK_CLIENT_SECRET` for the Slack app, and `CONTEXT_DEV_OAUTH_CLIENT_ID` and `CONTEXT_DEV_OAUTH_CLIENT_SECRET` for Sign in with Context.dev (an OAuth app from context.dev/dashboard/oauth-apps, redirect URL `<APP_URL>/api/connections/callback`).
 
