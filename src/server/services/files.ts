@@ -430,7 +430,7 @@ export async function read(
       .from(nodeVersion)
       .where(and(eq(nodeVersion.nodeId, n.id), eq(nodeVersion.version, opts.version)))
       .limit(1)
-    if (!v) throw notFound(`Version ${opts.version} of ${info.path}`, `Use history to see versions 1-${n.version}.`)
+    if (!v) throw notFound(`Version ${opts.version} of ${info.path}`, `Use history to see which versions are kept. It is at version ${n.version}.`)
     content = v.content
     version = v.version
     versionMeta = { message: v.message, createdAt: v.createdAt.getTime() }
@@ -504,6 +504,36 @@ type WriteOpts = {
   activityDetails?: Record<string, unknown>
   /** Restrict the doc as it's created (copies of restricted docs). */
   accessUsers?: string[] | null
+  /** The web editor saving as someone types. One sitting's saves are kept as one version (see sittingVersion). */
+  autosave?: boolean
+}
+
+/** How long one sitting's autosaves keep folding into the same history entry. */
+const AUTOSAVE_SITTING_MS = 10 * 60_000
+
+/**
+ * The editor saves every pause in typing. Kept whole, that would bury a doc's
+ * history under hundreds of near-identical versions. So when the current
+ * version is this person's own autosave from the last ten minutes, the next
+ * autosave takes its place in the history. The version number still goes up,
+ * so anyone holding the old number is told the doc changed. History can
+ * therefore skip numbers.
+ */
+async function sittingVersion(actor: Actor, n: NodeRow) {
+  const [v] = await getDb()
+    .select({ id: nodeVersion.id, createdAt: nodeVersion.createdAt })
+    .from(nodeVersion)
+    .where(
+      and(
+        eq(nodeVersion.nodeId, n.id),
+        eq(nodeVersion.version, n.version),
+        eq(nodeVersion.authorId, actor.userId),
+        eq(nodeVersion.via, 'web'),
+        isNull(nodeVersion.message),
+      ),
+    )
+    .limit(1)
+  return v && Date.now() - v.createdAt.getTime() < AUTOSAVE_SITTING_MS ? v : null
 }
 
 function versionConflict(actor: Actor, n: NodeRow, baseVersion: number) {
@@ -555,6 +585,7 @@ export async function write(actor: Actor, fullPath: string, content: string, opt
     }
     const version = existing.version + 1
     const description = opts.description !== undefined ? opts.description || null : existing.description
+    const sitting = opts.autosave && actor.via === 'web' && !message ? await sittingVersion(actor, existing) : null
     const updated: NodeRow = {
       ...existing,
       content,
@@ -570,6 +601,7 @@ export async function write(actor: Actor, fullPath: string, content: string, opt
           .update(node)
           .set({ content, size: bytes, version, description, updatedBy: actor.userId, updatedAt: updated.updatedAt })
           .where(and(eq(node.id, existing.id), eq(node.version, existing.version))),
+        ...(sitting ? [db.delete(nodeVersion).where(eq(nodeVersion.id, sitting.id))] : []),
         db.insert(nodeVersion).values({
           id: newId('v'),
           nodeId: existing.id,
@@ -582,16 +614,23 @@ export async function write(actor: Actor, fullPath: string, content: string, opt
           authorId: actor.userId,
           via: actor.via,
           clientName: actor.clientName ?? null,
+          // Keeps the sitting's start, so it ends ten minutes in however long the typing goes on.
+          ...(sitting ? { createdAt: sitting.createdAt } : {}),
         }),
         ...ftsStatements(updated),
-        db.insert(activity).values(
-          activityRow(actor, opts.activityAction ?? 'edit', {
-            nodeId: existing.id,
-            spaceId: p.spaceId,
-            path: p.path,
-            details: { version, message, ...opts.activityDetails },
-          }),
-        ),
+        // One sitting is one line in the activity log, written by its first save.
+        ...(sitting
+          ? []
+          : [
+              db.insert(activity).values(
+                activityRow(actor, opts.activityAction ?? 'edit', {
+                  nodeId: existing.id,
+                  spaceId: p.spaceId,
+                  path: p.path,
+                  details: { version, message, ...opts.activityDetails },
+                }),
+              ),
+            ]),
       ])
     } catch (err) {
       const fresh = await getLive(actor, p.spaceId, p.path)
@@ -1757,7 +1796,7 @@ async function versionContent(n: NodeRow, version: number) {
     .from(nodeVersion)
     .where(and(eq(nodeVersion.nodeId, n.id), eq(nodeVersion.version, version)))
     .limit(1)
-  if (!v) throw notFound(`Version ${version}`, `This file has versions 1-${n.version}.`)
+  if (!v) throw notFound(`Version ${version}`, `This file is at version ${n.version}. Use history to see which versions are kept, since a run of autosaves is kept as one.`)
   return { content: v.content ?? '', r2Key: v.r2Key }
 }
 

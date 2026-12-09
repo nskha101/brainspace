@@ -38,7 +38,7 @@ import {
   trashFn,
   writeFn,
 } from '../lib/api'
-import { DOC_CHANGED_EVENT, hasDirtyDoc, setDirtyDoc, type LiveChange } from '../lib/live'
+import { hasDirtyDoc, setDirtyDoc } from '../lib/live'
 import { FileTable, type BulkAction, type FileEntry, type RowAction } from '../components/FileTable'
 import { MAX_UPLOAD_FILES, collectFromDrop, collectFromInput, uploadItems, type UploadItem } from '../lib/upload'
 import { MarkdownEditor, PlainEditor, joinFrontmatter, splitFrontmatter } from '../components/Editor'
@@ -115,7 +115,8 @@ function SpacePage() {
   if (data.type === 'folder') return <FolderView data={data} />
   if (data.type === 'database') return <DatabasePage key={data.db.node.id} data={data} />
   if (data.type === 'missing') return <MissingView path={data.path} canWrite={data.role !== 'viewer'} />
-  return <FileView key={`${data.file.id}:${data.file.version}`} data={data} />
+  // Keyed by the file alone: a doc saves itself as you type, and a new version must not rebuild the editor.
+  return <FileView key={data.file.id} data={data} />
 }
 
 /** Count one read when a doc, file or database page opens (not when its link is preloaded). */
@@ -808,89 +809,135 @@ function FileView({ data }: { data: FileData }) {
 
 type DocFile = FileData['file'] & { content: string; version: number }
 
+/** How long after the last keystroke a doc saves itself, and how long before a failed save is tried again. */
+const AUTOSAVE_MS = 1500
+const AUTOSAVE_RETRY_MS = 5000
+
 function DocBody({ file, canWrite, onSaved }: { file: DocFile; canWrite: boolean; onSaved: () => void }) {
   const isMarkdown = (file.mimeType ?? 'text/markdown') === 'text/markdown'
-  const initial = useMemo(() => splitFrontmatter(file.content ?? ''), [file.content])
-  const [frontmatter, setFrontmatter] = useState(initial.frontmatter)
-  const [body, setBody] = useState(isMarkdown ? initial.body : file.content)
+  const split = (content: string) => (isMarkdown ? splitFrontmatter(content) : { frontmatter: null, body: content })
+  const [start, setStart] = useState(() => split(file.content ?? ''))
+  // Bumped to rebuild the editor around content that came from the server.
+  const [epoch, setEpoch] = useState(0)
+  const [frontmatter, setFrontmatter] = useState(start.frontmatter)
+  const [body, setBody] = useState(start.body)
   const [dirty, setDirty] = useState(false)
   const [saving, setSaving] = useState(false)
-  const [message, setMessage] = useState('')
+  const [failed, setFailed] = useState<string | null>(null)
+  const [savedOnce, setSavedOnce] = useState(false)
   const [conflict, setConflict] = useState(false)
-  const [newer, setNewer] = useState<LiveChange | null>(null)
+  const [conflictOpen, setConflictOpen] = useState(false)
 
-  // Live updates refresh pages on every change. While this doc has unsaved
-  // edits it's left alone, and we say that a newer version exists instead.
+  // The save runs from timers and after this component is gone, so it reads refs, not state.
+  const base = useRef({ version: file.version, content: file.content ?? '' })
+  const latest = useRef(file.content ?? '')
+  const flags = useRef({ saving: false, conflict: false, gone: false })
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const path = file.path
+  const onSavedRef = useRef(onSaved)
+  onSavedRef.current = onSaved
+
+  const save = useCallback(async () => {
+    clearTimeout(timer.current)
+    const f = flags.current
+    if (!canWrite || f.saving || f.conflict || latest.current === base.current.content) return
+    const content = latest.current
+    f.saving = true
+    setSaving(true)
+    try {
+      const r = await writeFn({ data: { path, content, baseVersion: base.current.version, autosave: true } })
+      base.current = { version: r.node.version, content }
+      setFailed(null)
+      setSavedOnce(true)
+    } catch (e) {
+      const msg = errMessage(e)
+      if (/version/i.test(msg) && /not \d/.test(msg)) {
+        f.conflict = true
+        setConflict(true)
+        setConflictOpen(true)
+      } else setFailed(msg)
+      // Nothing on screen can say so once the page has moved on.
+      if (f.gone) toast.error(`Your last changes to ${path} weren't saved. ${msg}`)
+    } finally {
+      f.saving = false
+      setSaving(false)
+    }
+    const still = latest.current !== base.current.content
+    setDirty(still)
+    // Bring the header (version, last edited) up to date once everything is in.
+    if (!still && !f.gone) onSavedRef.current()
+    // Typed during the save, or the save failed: go again.
+    if (still && !f.conflict && !f.gone) timer.current = setTimeout(save, latest.current === content ? AUTOSAVE_RETRY_MS : AUTOSAVE_MS)
+  }, [canWrite, path])
+
+  function edited(next: { frontmatter: string | null; body: string }) {
+    latest.current = isMarkdown ? joinFrontmatter(next.frontmatter, next.body) : next.body
+    setDirty(latest.current !== base.current.content)
+    clearTimeout(timer.current)
+    timer.current = setTimeout(save, AUTOSAVE_MS)
+  }
+
+  // Live updates refresh pages on every change. While this doc has edits on
+  // their way to the server it's left alone, so a refresh can't wipe them.
+  const busy = dirty || saving
   useEffect(() => {
-    setDirtyDoc(dirty ? file.path : null)
+    setDirtyDoc(busy ? path : null)
     return () => setDirtyDoc(null)
-  }, [dirty, file.path])
-  useEffect(() => {
-    const onChanged = (e: Event) => setNewer((e as CustomEvent<LiveChange>).detail)
-    window.addEventListener(DOC_CHANGED_EVENT, onChanged)
-    return () => window.removeEventListener(DOC_CHANGED_EVENT, onChanged)
-  }, [])
+  }, [busy, path])
 
   useEffect(() => {
-    if (!dirty) return
+    if (!busy) return
     const warn = (e: BeforeUnloadEvent) => e.preventDefault()
     window.addEventListener('beforeunload', warn)
     return () => window.removeEventListener('beforeunload', warn)
-  }, [dirty])
+  }, [busy])
 
-  const fullContent = () => (isMarkdown ? joinFrontmatter(frontmatter, body) : body)
-
-  async function save() {
-    if (!dirty || saving) return
-    setSaving(true)
-    try {
-      await writeFn({ data: { path: file.path, content: fullContent(), baseVersion: file.version, message: message || undefined } })
-      setDirty(false)
-      setMessage('')
-      toast.success('Saved')
-      onSaved()
-    } catch (e) {
-      const msg = errMessage(e)
-      if (/version/i.test(msg) && /not \d/.test(msg)) setConflict(true)
-      else toast.error(msg)
-    } finally {
-      setSaving(false)
+  // Leaving the page or the tab saves at once instead of waiting out the timer.
+  useEffect(() => {
+    const f = flags.current
+    f.gone = false
+    const onHide = () => document.visibilityState === 'hidden' && void save()
+    document.addEventListener('visibilitychange', onHide)
+    return () => {
+      document.removeEventListener('visibilitychange', onHide)
+      f.gone = true
+      void save()
     }
+  }, [save])
+
+  // A version from someone else (often an agent) replaces what's shown, unless
+  // there are edits here. Then the next save is refused and says so.
+  useEffect(() => {
+    if (busy || conflict || file.version <= base.current.version) return
+    const content = file.content ?? ''
+    const same = content === latest.current
+    base.current = { version: file.version, content }
+    if (same) return
+    latest.current = content
+    const next = split(content)
+    setStart(next)
+    setFrontmatter(next.frontmatter)
+    setBody(next.body)
+    setEpoch((n) => n + 1)
+    // `split` only depends on the doc's type.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [file.version, file.content, busy, conflict])
+
+  const loadLatest = () => {
+    clearTimeout(timer.current)
+    flags.current.conflict = false
+    // Drop the edits here, so the effect above takes the server's version.
+    latest.current = base.current.content
+    base.current = { ...base.current, version: 0 }
+    setConflict(false)
+    setConflictOpen(false)
+    setFailed(null)
+    setDirty(false)
+    onSaved()
   }
 
   return (
     <div>
-      {newer && dirty && (
-        <div className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-agent/30 bg-agent-wash px-4 py-2.5 text-sm text-ink">
-          <span>
-            {newer.actorName}
-            {newer.via === 'mcp' ? ` (via ${newer.client ?? 'an agent'})` : ''} just {newer.action === 'delete' ? 'deleted' : 'saved a newer version of'} this doc.
-            Your unsaved changes are still here.
-          </span>
-          <span className="flex gap-2">
-            <Button
-              size="sm"
-              onClick={async () => {
-                await navigator.clipboard.writeText(fullContent())
-                toast.success('Your version is on the clipboard')
-              }}
-            >
-              Copy my version
-            </Button>
-            <Button
-              size="sm"
-              variant="primary"
-              onClick={() => {
-                setNewer(null)
-                setDirty(false)
-                onSaved()
-              }}
-            >
-              Load latest
-            </Button>
-          </span>
-        </div>
-      )}
       {frontmatter !== null && (
         <div className="mt-6 rounded-lg border border-line bg-paper/60">
           <div className="border-b border-line px-3 py-1.5 text-[12px] text-ink-3">Frontmatter</div>
@@ -901,7 +948,7 @@ function DocBody({ file, canWrite, onSaved }: { file: DocFile; canWrite: boolean
             rows={Math.min(8, frontmatter.split('\n').length)}
             onChange={(e) => {
               setFrontmatter(e.target.value)
-              setDirty(true)
+              edited({ frontmatter: e.target.value, body })
             }}
             className="rounded-none border-0 bg-transparent font-mono text-[12.5px] focus:ring-0"
           />
@@ -909,11 +956,12 @@ function DocBody({ file, canWrite, onSaved }: { file: DocFile; canWrite: boolean
       )}
       {isMarkdown ? (
         <MarkdownEditor
-          markdown={initial.body}
+          key={epoch}
+          markdown={start.body}
           editable={canWrite}
           onChange={(md) => {
             setBody(md)
-            setDirty(true)
+            edited({ frontmatter, body: md })
           }}
           onSave={save}
         />
@@ -923,55 +971,63 @@ function DocBody({ file, canWrite, onSaved }: { file: DocFile; canWrite: boolean
           editable={canWrite}
           onChange={(v) => {
             setBody(v)
-            setDirty(true)
+            edited({ frontmatter, body: v })
           }}
           onSave={save}
         />
       )}
-      {dirty && canWrite && (
-        <div className="sticky bottom-4 z-20 mx-auto mb-4 flex max-w-xl items-center gap-2 rounded-xl border border-line bg-sheet p-2 shadow-[0_16px_40px_-12px_rgba(26,24,32,0.35)]">
-          <input
-            value={message}
-            onChange={(e) => setMessage(e.target.value)}
-            onKeyDown={(e) => e.key === 'Enter' && save()}
-            placeholder="Describe your change (optional)"
-            className="h-8 min-w-0 flex-1 bg-transparent px-2 text-sm focus:outline-none"
-          />
-          <Button size="sm" variant="primary" onClick={save} loading={saving}>
-            Save v{file.version + 1}
-          </Button>
+      {canWrite && (busy || failed || savedOnce) && (
+        <div
+          role="status"
+          className={cn(
+            'sticky bottom-4 z-20 mx-auto mb-4 flex w-fit items-center gap-3 rounded-full border bg-sheet px-3.5 py-1.5 text-[12.5px] shadow-[0_10px_30px_-12px_rgba(26,24,32,0.35)]',
+            failed || conflict ? 'border-danger/30 text-danger' : 'border-line text-ink-2',
+          )}
+        >
+          {conflict ? (
+            <>
+              <span>Not saved. Someone else changed this doc.</span>
+              <button className="font-medium underline underline-offset-2" onClick={() => setConflictOpen(true)}>
+                What now
+              </button>
+            </>
+          ) : failed ? (
+            <>
+              <span>Not saved. {failed} Your changes are still here.</span>
+              <button className="font-medium underline underline-offset-2" onClick={() => void save()}>
+                Try now
+              </button>
+            </>
+          ) : busy ? (
+            'Saving…'
+          ) : (
+            'Saved'
+          )}
         </div>
       )}
       <Modal
-        open={conflict}
-        onClose={() => setConflict(false)}
+        open={conflictOpen}
+        onClose={() => setConflictOpen(false)}
         title="Someone else changed this doc"
         footer={
           <>
             <Button
               onClick={async () => {
-                await navigator.clipboard.writeText(fullContent())
+                await navigator.clipboard.writeText(latest.current)
                 toast.success('Your version is on the clipboard')
               }}
             >
               Copy my version
             </Button>
-            <Button
-              variant="primary"
-              onClick={() => {
-                setConflict(false)
-                setDirty(false)
-                onSaved()
-              }}
-            >
+            <Button variant="primary" onClick={loadLatest}>
               Load latest
             </Button>
           </>
         }
       >
         <p className="text-sm text-ink-2">
-          A newer version was saved while you were editing, possibly by an agent. Copy your version, load the latest, then
-          paste in what you need.
+          A newer version was saved while you were editing, possibly by an agent, so your last changes weren't saved. Copy
+          your version, load the latest, then paste in what you need.
         </p>
       </Modal>
     </div>
@@ -1154,7 +1210,7 @@ function HistoryPanel({ path, viewing, focus, onClose }: { path: string; viewing
         <p className="p-4 text-sm text-ink-3">Loading…</p>
       ) : (
         <ol className="p-2">
-          {data.versions.map((v) => (
+          {data.versions.map((v, i) => (
             <li key={v.version} className={cn('rounded-lg px-3 py-2.5', v.version === viewing ? 'bg-sheet shadow-[0_0_0_1px_var(--color-line)]' : 'hover:bg-wash')}>
               <button
                 className="w-full text-left"
@@ -1172,8 +1228,9 @@ function HistoryPanel({ path, viewing, focus, onClose }: { path: string; viewing
                   {v.authorName ?? v.authorEmail}
                 </div>
               </button>
-              {v.version > 1 && (
-                <button className="mt-1.5 text-[12px] text-brand-ink hover:underline" onClick={() => showDiff(v.version - 1, v.version)}>
+              {/* The one before it in the list: a run of autosaves is kept as one version, so numbers can skip. */}
+              {data.versions[i + 1] && (
+                <button className="mt-1.5 text-[12px] text-brand-ink hover:underline" onClick={() => showDiff(data.versions[i + 1]!.version, v.version)}>
                   What changed
                 </button>
               )}

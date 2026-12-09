@@ -297,7 +297,7 @@ export const artifactCallFn = createServerFn({ method: 'POST' })
   )
 
 export const writeFn = createServerFn({ method: 'POST' })
-  .validator(v<{ path: string; content: string; message?: string; baseVersion?: number; description?: string; createOnly?: boolean }>)
+  .validator(v<{ path: string; content: string; message?: string; baseVersion?: number; description?: string; createOnly?: boolean; autosave?: boolean }>)
   .handler(({ data }) =>
     run(async () =>
       // Forward only the public options. Validators don't strip extra fields at runtime.
@@ -306,6 +306,7 @@ export const writeFn = createServerFn({ method: 'POST' })
         baseVersion: typeof data.baseVersion === 'number' ? data.baseVersion : undefined,
         description: typeof data.description === 'string' ? data.description : undefined,
         createOnly: data.createOnly === true,
+        autosave: data.autosave === true,
       }),
     ),
   )
