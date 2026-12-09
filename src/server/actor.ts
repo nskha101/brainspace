@@ -12,6 +12,8 @@ export type Actor = {
   role: Role
   via: 'web' | 'mcp' | 'flow' | 'bot'
   clientName?: string
+  /** Set when a bot's run calls a connection: the bot doing it (src/server/bots/tools.ts). */
+  botId?: string
   /**
    * Set when acting for a flow inside a restricted folder: who may see the
    * activity it causes (approvals, connection calls). Null or unset means

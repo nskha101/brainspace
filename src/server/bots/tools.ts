@@ -342,7 +342,8 @@ export async function callTool(actor: Actor, scope: BotScope, name: string, raw:
     if (r && r.spaceId !== TEAM) throw forbidden('Team bots can only look at runs of team flows.')
   }
 
-  let result = await def.run(actor, args)
+  // A connection call knows which bot made it, so a Slack post goes out under the bot's name (connections.ts).
+  let result = await def.run(name === 'connection_call' && scope.botId ? { ...actor, botId: scope.botId } : actor, args)
 
   const readable = (p: unknown) =>
     typeof p === 'string' && (!scope.team || (p.startsWith('/team') && !restricted(p))) && (covered(scope.paths.read, p) || covered(scope.paths.write, p))

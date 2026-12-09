@@ -926,11 +926,20 @@ async function callSlack(actor: Actor, conn: ConnRow, tool: string, args: Record
   }
   const files = await import('./files')
   const userToken = SLACK_USER_TOOLS.includes(tool) ? await slackUserToken(actor) : undefined
+  // A bot's post goes out under its own name, the way its answers in Slack do, unless it picked one.
+  const slackBots = tool === 'post_message' && actor.botId ? await import('./slack-bots') : null
+  const poster = slackBots ? await slackBots.botPoster(actor.botId!) : null
+  if (poster && !args.username) args = { ...args, username: poster.name }
   const result = await runSlackTool({ token, userToken, botName: data.slack?.botName, readFile: (p) => files.readBytes(actor, p) }, tool, args)
   // A card with buttons belongs to whoever had it posted: clicks on it go to their flows (slack-account.ts).
   const posted = result as { channel?: string; ts?: string } | undefined
   if (tool === 'post_message' && hasInteractiveBlocks(args.blocks) && data.slack?.teamId && posted?.channel && posted.ts) {
     await (await import('./slack-account')).recordPost(actor, data.slack.teamId, posted.channel, posted.ts)
+  }
+  // Its owner can answer in the post's thread without mentioning it (slack-bots.ts).
+  if (slackBots && poster && data.slack?.teamId && posted?.channel && posted.ts) {
+    const threadTs = typeof args.thread_ts === 'string' && args.thread_ts ? args.thread_ts : posted.ts
+    await slackBots.recordBotThread(poster, data.slack.teamId, posted.channel, threadTs).catch((err) => console.error('[slack-bots] thread record failed', err))
   }
   // A picture goes back as an image, which an agent or a bot whose model has vision can look at.
   const { image, ...rest } = (result ?? {}) as { image?: { mimeType: string; data: string } } & Record<string, unknown>

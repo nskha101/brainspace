@@ -30,7 +30,8 @@ import {
  * mentions a bot's group (or "@Brainspace <bot name>", where user groups aren't
  * available) starts a run of that bot. The run's answer is posted back in the
  * thread under the bot's name, and the person who asked can keep going in that
- * thread without mentioning it again.
+ * thread without mentioning it again. A private bot's own posts (post_message
+ * from its runs) open a thread its owner can answer in the same way.
  *
  * A bot acts with its owner's access, so only people in its Brainspace
  * workspace, matched by email, can ask it things, and only its owner can ask a
@@ -59,6 +60,8 @@ const MAX_SLACK_RUNS_PER_HOUR = 120
 const DM_TTL_MS = 3600_000
 /** The key, in bot_slack_thread, for a DM's messages outside any thread. */
 const DM_TOP = ''
+/** The asker, in bot_slack_thread, of a thread a private bot started with its own post: its owner answers there. */
+const OWNER_THREAD = ''
 
 // ------------------------------------------------------------------ handles
 
@@ -397,7 +400,10 @@ async function route(body: Obj) {
       .select()
       .from(botSlackThread)
       .where(and(eq(botSlackThread.slackTeamId, teamId), eq(botSlackThread.channel, String(e.channel)), eq(botSlackThread.threadTs, String(e.thread_ts))))
-    const b = t && t.slackUserId === e.user && t.updatedAt.getTime() > Date.now() - THREAD_TTL_MS ? bots.find((x) => x.id === t.botId) : undefined
+    const found = t && t.updatedAt.getTime() > Date.now() - THREAD_TTL_MS ? bots.find((x) => x.id === t.botId) : undefined
+    // A thread a private bot started takes replies from its owner alone, and anyone else's are left be.
+    const ownerReply = !!found && t!.slackUserId === OWNER_THREAD && found.visibility === 'private' && askers.get(found.workspaceId)?.userId === found.ownerId
+    const b = found && (t!.slackUserId === e.user || ownerReply) ? found : undefined
     if (b) targets.set(b.id, b)
   }
 
@@ -619,6 +625,33 @@ async function askBot(b: BotRow, e: Obj, teamId: string, who: Asker | undefined,
     input: JSON.stringify(input, null, 2),
     private: closed && conversation.length > 0,
   })
+}
+
+// ------------------------------------------------------------------ posts
+
+/** The bot behind a post_message call from one of its runs. */
+export async function botPoster(botId: string) {
+  const [b] = await getDb()
+    .select({ id: bot.id, name: bot.name, visibility: bot.visibility, slackEnabled: bot.slackEnabled })
+    .from(bot)
+    .where(eq(bot.id, botId))
+  return b ?? null
+}
+
+/**
+ * A private bot that is in Slack posted in a channel, on its own or in a thread. Its owner can
+ * reply in that thread without mentioning it, as they can in a thread where they asked it
+ * something. A team bot's posts aren't tied to it: people talk among themselves under those.
+ */
+export async function recordBotThread(b: { id: string; visibility: string; slackEnabled: boolean | null }, slackTeamId: string, channel: string, threadTs: string) {
+  if (!b.slackEnabled || b.visibility !== 'private' || channel.startsWith('D')) return
+  await getDb()
+    .insert(botSlackThread)
+    .values({ id: newId('bst'), slackTeamId, channel, threadTs, botId: b.id, slackUserId: OWNER_THREAD })
+    .onConflictDoUpdate({
+      target: [botSlackThread.slackTeamId, botSlackThread.channel, botSlackThread.threadTs],
+      set: { botId: b.id, updatedAt: new Date() },
+    })
 }
 
 // ------------------------------------------------------------------ images
