@@ -78,7 +78,7 @@ window.brain={
   bots:{
     list:function(){return send('bots.list',{})},
     runs:function(opts){opts=opts||{};return send('bots.runs',{bot:opts.bot,status:opts.status,limit:opts.limit})},
-    run:function(id){return send('bots.run',{id:String(id)})}
+    run:function(id,opts){opts=opts||{};return send('bots.run',{id:String(id),events:opts.events,chars:opts.chars})}
   },
   read:function(path){return send('read',{path:path})},
   file:function(path){return send('file',{path:path}).then(function(r){return URL.createObjectURL(r.blob)})},

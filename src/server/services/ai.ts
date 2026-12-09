@@ -285,7 +285,7 @@ export type ToolSpec = { name: string; description: string; parameters: Record<s
 export async function chatTools(
   workspaceId: string,
   opts: { model?: string | null; messages: ToolMessage[]; tools: ToolSpec[]; maxTokens?: number },
-): Promise<{ text: string; calls: ToolCall[]; model: string; tokens: number; cachedTokens: number }> {
+): Promise<{ text: string; reasoning: string; calls: ToolCall[]; model: string; tokens: number; cachedTokens: number }> {
   const s = await aiSettings(workspaceId)
   if (!s.key) {
     throw new AppError('invalid', 'AI is not set up for this workspace.', {
@@ -309,7 +309,15 @@ export async function chatTools(
     signal: AbortSignal.timeout(5 * 60_000),
   })
   const data = (await res.json().catch(() => ({}))) as {
-    choices?: { message?: { content?: string | null; tool_calls?: { id: string; function?: { name?: string; arguments?: string } }[] } }[]
+    choices?: {
+      message?: {
+        content?: string | null
+        /** What the model thought before answering, when it shows that. AI Gateway returns it unless the request excludes it. */
+        reasoning?: string | null
+        reasoning_details?: { type?: string; text?: string; summary?: string }[]
+        tool_calls?: { id: string; function?: { name?: string; arguments?: string } }[]
+      }
+    }[]
     usage?: { total_tokens?: number; prompt_tokens_details?: { cached_tokens?: number } }
     error?: { message?: string } | string
   }
@@ -320,8 +328,11 @@ export async function chatTools(
     })
   }
   const m = data.choices?.[0]?.message
+  // Some providers fill only the structured details: their readable parts are the same text.
+  const details = (m?.reasoning_details ?? []).map((d) => (d.type === 'reasoning.summary' ? d.summary : d.type === 'reasoning.text' ? d.text : '') ?? '').filter(Boolean)
   return {
     text: m?.content ?? '',
+    reasoning: (typeof m?.reasoning === 'string' && m.reasoning.trim() ? m.reasoning : details.join('\n\n')).trim(),
     calls: (m?.tool_calls ?? []).filter((c) => c.function?.name).map((c, i) => ({ id: c.id || `call_${i}`, name: c.function!.name!, arguments: c.function!.arguments || '{}' })),
     model,
     tokens: data.usage?.total_tokens ?? 0,

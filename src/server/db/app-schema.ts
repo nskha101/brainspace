@@ -839,7 +839,7 @@ export const botRunEvent = sqliteTable(
       .notNull()
       .references(() => botRun.id, { onDelete: 'cascade' }),
     at: ts('at'),
-    kind: text('kind').$type<'say' | 'tool' | 'subagent' | 'note'>().notNull(),
+    kind: text('kind').$type<'say' | 'think' | 'tool' | 'subagent' | 'note'>().notNull(),
     /** Set for events from a subagent: its name. */
     agent: text('agent'),
     /** Tool name, or the subagent's name. */

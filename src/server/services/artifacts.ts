@@ -128,7 +128,7 @@ export type ArtifactCall = (
   | { method: 'file'; path: string }
   | { method: 'bots.list' }
   | { method: 'bots.runs'; bot?: string; status?: string; limit?: number }
-  | { method: 'bots.run'; id: string }
+  | { method: 'bots.run'; id: string; events?: number; chars?: number }
 ) & {
   /**
    * Set by the app (never the page) on the first read of each path after the
@@ -139,9 +139,11 @@ export type ArtifactCall = (
 
 const MAX_ROWS = 5000
 const RUN_STATUSES = ['queued', 'running', 'succeeded', 'failed', 'cancelled'] as const
-/** How much of a run brain.bots.run() hands a page: its latest steps, each cut to this many characters. */
+/** How much of a run brain.bots.run() hands a page by default: its latest steps, each cut to this many characters. A page can ask for more, up to the maxima. */
 const RUN_EVENTS = 40
 const EVENT_CHARS = 600
+const MAX_RUN_EVENTS = 400
+const MAX_EVENT_CHARS = 6000
 
 type Rows = { columns?: string[]; rows?: dbs.Cell[][] }
 const objects = (r: Rows): Record<string, dbs.Cell>[] =>
@@ -202,9 +204,11 @@ export async function artifactCall(actor: Actor, artifactPath: string, call: Art
     }
     case 'bots.run': {
       const r = await (await import('./bots')).getRun(actor, String(call.id ?? ''))
-      // A page shows where a run is, not its whole transcript: the latest steps, each cut short.
-      const clip = (s: string | null) => (s && s.length > EVENT_CHARS ? `${s.slice(0, EVENT_CHARS)}…` : s)
-      return { ...r, events: r.events.slice(-RUN_EVENTS).map((e) => ({ ...e, input: clip(e.input), output: clip(e.output) })) }
+      // The latest steps, each cut to a length the page picks within limits, so a long run stays a small answer.
+      const n = Math.max(1, Math.min(Number(call.events) || RUN_EVENTS, MAX_RUN_EVENTS))
+      const chars = Math.max(200, Math.min(Number(call.chars) || EVENT_CHARS, MAX_EVENT_CHARS))
+      const clip = (s: string | null) => (s && s.length > chars ? `${s.slice(0, chars)}…` : s)
+      return { ...r, events: r.events.slice(-n).map((e) => ({ ...e, input: clip(e.input), output: clip(e.output) })) }
     }
     default:
       throw invalid(`Unknown call "${String((call as { method?: unknown }).method)}".`)

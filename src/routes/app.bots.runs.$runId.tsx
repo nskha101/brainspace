@@ -1,7 +1,7 @@
 import { Link, createFileRoute, useRouter } from '@tanstack/react-router'
 import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
-import { AlertTriangle, ChevronDown, ChevronRight, GitFork, Lock, MessageSquare, Square, Timer, Wrench } from 'lucide-react'
+import { AlertTriangle, Brain, ChevronDown, ChevronRight, GitFork, Lock, MessageSquare, Square, Timer, Wrench } from 'lucide-react'
 import { botRunCancelFn, botRunGetFn } from '../lib/api'
 import { Button } from '../components/ui'
 import { RunStatus, duration } from '../components/FlowForms'
@@ -43,6 +43,23 @@ function EventRow({ e }: { e: Event }) {
       <li className="flex gap-3 py-3">
         <MessageSquare className="mt-0.5 size-4 shrink-0 text-ink-3" />
         <p className="min-w-0 text-[13.5px] leading-relaxed whitespace-pre-wrap text-ink">{e.output}</p>
+      </li>
+    )
+  }
+  if (e.kind === 'think') {
+    const text = e.output ?? ''
+    const long = text.length > 280
+    return (
+      <li className="flex gap-3 py-3">
+        <Brain className="mt-0.5 size-4 shrink-0 text-ink-3" />
+        <div className="min-w-0 flex-1">
+          <p className="text-[13px] leading-relaxed whitespace-pre-wrap text-ink-3 italic">{open || !long ? text : `${text.slice(0, 280)}…`}</p>
+          {long && (
+            <button type="button" onClick={() => setOpen((o) => !o)} className="mt-1 text-[12px] text-ink-3 underline">
+              {open ? 'Show less' : 'Show all of its thinking'}
+            </button>
+          )}
+        </div>
       </li>
     )
   }

@@ -85,6 +85,8 @@ export async function runLoop(opts: {
     if (last) messages.push({ role: 'user', content: 'You are out of time for this run. Do not call any more tools. Say what you finished and what is left.' })
     const res = await chatTools(bot.workspaceId, { model: opts.model, messages, tools: last ? [] : tools })
     await addUsage(runId, res.tokens, res.cachedTokens)
+    // What the model thought before this turn's message and tool calls, for whoever reads the run.
+    if (res.reasoning) await addEvent(bot, runId, { kind: 'think', agent, output: res.reasoning })
     if (!res.calls.length || last) {
       const text = res.text.trim()
       if (text) await addEvent(bot, runId, { kind: 'say', agent, output: text })

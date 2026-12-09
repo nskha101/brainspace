@@ -931,7 +931,7 @@ const clip = (s: string | null | undefined) => (s == null ? null : s.length > MA
 export async function addEvent(
   b: Pick<BotRow, 'workspaceId' | 'visibility' | 'ownerId' | 'accessUsers'>,
   runId: string,
-  e: { kind: 'say' | 'tool' | 'subagent' | 'note'; agent?: string | null; name?: string | null; input?: string | null; output?: string | null; ok?: boolean },
+  e: { kind: 'say' | 'think' | 'tool' | 'subagent' | 'note'; agent?: string | null; name?: string | null; input?: string | null; output?: string | null; ok?: boolean },
 ) {
   await getDb().insert(botRunEvent).values({ runId, kind: e.kind, agent: e.agent ?? null, name: e.name ?? null, input: clip(e.input), output: clip(e.output), ok: e.ok !== false })
   notify(b, 'bot_run_event')
