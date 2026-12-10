@@ -17,7 +17,7 @@ import { AddConnection, ConnLogo, rememberConnectReturn } from '../components/Ad
 import { ConfirmDialog } from '../components/FileDialogs'
 import { PeoplePicker } from '../components/PeoplePicker'
 import { Badge, Button, Empty, Field, Input, Modal, PageHeader, Select, Textarea } from '../components/ui'
-import { errMessage, timeAgo } from '../lib/utils'
+import { errMessage, tabTitle, timeAgo } from '../lib/utils'
 
 type S = { connected?: string; error?: string }
 
@@ -27,6 +27,7 @@ export const Route = createFileRoute('/app/connections')({
     error: typeof s.error === 'string' ? s.error : undefined,
   }),
   loader: () => connectionsFn(),
+  head: () => tabTitle('Connections'),
   component: ConnectionsPage,
 })
 

@@ -10,10 +10,11 @@ import { MarkdownEditor } from '../components/Editor'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../components/table'
 import { AccessLine } from '../components/PathHeader'
 import { ShareButton, ShareDialog, whoSees } from '../components/Share'
-import { spaceHref, errMessage, timeAgo } from '../lib/utils'
+import { errMessage, spaceHref, tabTitle, timeAgo } from '../lib/utils'
 
 export const Route = createFileRoute('/app/flows/$flowId')({
   loader: ({ params }) => flowFn({ data: { id: params.flowId } }),
+  head: ({ loaderData }) => tabTitle(loaderData?.title),
   component: FlowPage,
 })
 

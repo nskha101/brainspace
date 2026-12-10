@@ -9,7 +9,7 @@ import { ActivityRow } from '../components/ActivityRow'
 import { AddConnection, ConnLogo, rememberConnectReturn } from '../components/AddConnection'
 import { TOPICS, Tour } from '../components/Tour'
 import { Badge, Button, CopyField, Input, Select, Textarea } from '../components/ui'
-import { ROLE_LABEL, cn, errMessage } from '../lib/utils'
+import { cn, errMessage, ROLE_LABEL, tabTitle } from '../lib/utils'
 import { claudeConnectorLink, setupPrompt } from '../lib/agent-links'
 import { presetById, type ConnectionPreset } from '../lib/presets'
 
@@ -34,6 +34,7 @@ export const Route = createFileRoute('/welcome')({
     const [welcome, conns] = await Promise.all([welcomeFn(), connectionsFn()])
     return { welcome, conns }
   },
+  head: () => tabTitle('Welcome'),
   component: Welcome,
 })
 

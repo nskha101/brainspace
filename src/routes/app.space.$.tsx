@@ -47,11 +47,11 @@ import { ShareButton, ShareDialog, whoSees } from '../components/Share'
 import { RouteError, isStaleBuildError } from '../components/RouteError'
 import { DatabaseView, type DbSearch } from '../components/DatabaseView'
 import { ArtifactView } from '../components/ArtifactView'
-import { isArtifactHtml } from '../lib/artifact-frame'
+import { htmlTitle, isArtifactHtml } from '../lib/artifact-frame'
 import { HtmlPreview, MAX_HTML_PREVIEW_BYTES } from '../components/HtmlPreview'
 import { AccessLine, NodeStats, PathCrumbs } from '../components/PathHeader'
 import { Avatar, Badge, Button, Empty, Menu, MenuItem, Modal, Textarea, ViaMark } from '../components/ui'
-import { bytes, cn, spaceHref, errMessage, timeAgo } from '../lib/utils'
+import { bytes, cn, errMessage, spaceHref, tabTitle, timeAgo } from '../lib/utils'
 
 /** `v` picks a doc version. The rest is what a database page is showing (see DatabaseView). */
 type Search = { v?: number } & DbSearch
@@ -78,6 +78,7 @@ export const Route = createFileRoute('/app/space/$')({
       data: { path: path === '/' ? '/team' : path, version: deps.v, db: { table: deps.t, search: deps.q, sort: deps.s, desc: deps.d, page: deps.p } },
     })
   },
+  head: ({ params, loaderData }) => tabTitle(tabName('/' + (params._splat ?? ''), loaderData)),
   component: SpacePage,
   errorComponent: (props) =>
     isStaleBuildError(props.error) ? (
@@ -90,6 +91,17 @@ export const Route = createFileRoute('/app/space/$')({
 })
 
 type Loaded = Awaited<ReturnType<typeof resolvePathFn>>
+
+/** What the browser tab calls a path: an artifact's own title, else the name the page shows, else the space. */
+function tabName(path: string, data?: Loaded) {
+  if (data?.type === 'file' && 'content' in data.file && data.file.mimeType === 'text/html' && isArtifactHtml(data.file.content)) {
+    const title = htmlTitle(data.file.content)
+    if (title) return title
+  }
+  const parts = path.split('/').filter(Boolean)
+  if (parts.length > 1) return parts[parts.length - 1]
+  return parts[0] === 'me' ? 'Personal space' : 'Team space'
+}
 type FolderData = Extract<Loaded, { type: 'folder' }>
 type FileData = Extract<Loaded, { type: 'file' }>
 type Entry = FolderData['entries'][number]

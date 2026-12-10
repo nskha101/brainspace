@@ -4,13 +4,14 @@ import { toast } from 'sonner'
 import { acceptInviteFn, getInviteFn, getMe } from '../lib/api'
 import { Wordmark } from '../components/Logo'
 import { Button } from '../components/ui'
-import { errMessage } from '../lib/utils'
+import { errMessage, tabTitle } from '../lib/utils'
 
 export const Route = createFileRoute('/invite/$token')({
   loader: async ({ params }) => ({
     invite: await getInviteFn({ data: { token: params.token } }),
     me: await getMe(),
   }),
+  head: ({ loaderData }) => tabTitle(loaderData?.invite?.usable ? `Join ${loaderData.invite.workspaceName}` : 'Invite'),
   component: Invite,
 })
 

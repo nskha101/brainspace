@@ -5,10 +5,11 @@ import { KeyRound, Lock, Pencil, Plus, RefreshCw, ShieldCheck, Trash2, Users } f
 import { removeSecretFn, secretsFn, setSecretFn } from '../lib/api'
 import { PeoplePicker } from '../components/PeoplePicker'
 import { Avatar, Badge, Button, Empty, Field, Input, ItemIcon, Menu, MenuItem, Modal, PageHeader } from '../components/ui'
-import { cn, errMessage, timeAgo } from '../lib/utils'
+import { cn, errMessage, tabTitle, timeAgo } from '../lib/utils'
 
 export const Route = createFileRoute('/app/secrets')({
   loader: () => secretsFn(),
+  head: () => tabTitle('Secrets'),
   component: SecretsPage,
 })
 

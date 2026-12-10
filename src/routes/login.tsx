@@ -5,9 +5,11 @@ import { authClient } from '../lib/auth-client'
 import { authConfigFn } from '../lib/api'
 import { Wordmark } from '../components/Logo'
 import { Button, Input } from '../components/ui'
+import { tabTitle } from '../lib/utils'
 
 export const Route = createFileRoute('/login')({
   loader: () => authConfigFn(),
+  head: () => tabTitle('Sign in'),
   component: Login,
 })
 

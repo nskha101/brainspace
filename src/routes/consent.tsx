@@ -5,9 +5,10 @@ import { authClient } from '../lib/auth-client'
 import { acceptInviteFn, consentInfoFn, createWorkspaceFn, getMe, pendingInvitesFn } from '../lib/api'
 import { Wordmark } from '../components/Logo'
 import { Avatar, Button, Input } from '../components/ui'
-import { errMessage, suggestWorkspaceName } from '../lib/utils'
+import { errMessage, suggestWorkspaceName, tabTitle } from '../lib/utils'
 
 export const Route = createFileRoute('/consent')({
+  head: () => tabTitle('Connect your agent'),
   component: Consent,
 })
 

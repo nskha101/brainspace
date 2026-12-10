@@ -4,10 +4,11 @@ import { AlertTriangle, CalendarClock, ChevronRight, Clock, Lock, Plus, Workflow
 import { flowsFn } from '../lib/api'
 import { Badge, Button, CopyField, ItemIcon, PageHeader } from '../components/ui'
 import { NewFlowDialog, RunStatus, when } from '../components/FlowForms'
-import { timeAgo } from '../lib/utils'
+import { tabTitle, timeAgo } from '../lib/utils'
 
 export const Route = createFileRoute('/app/flows/')({
   loader: () => flowsFn(),
+  head: () => tabTitle('Flows'),
   component: FlowsPage,
 })
 

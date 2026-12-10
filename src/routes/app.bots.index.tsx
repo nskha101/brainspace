@@ -6,10 +6,11 @@ import { Badge, Button, CopyField, ItemIcon, PageHeader } from '../components/ui
 import { RunStatus, when } from '../components/FlowForms'
 import { BotDialog } from '../components/BotForms'
 import { templateHref } from '../components/TemplateForms'
-import { timeAgo } from '../lib/utils'
+import { tabTitle, timeAgo } from '../lib/utils'
 
 export const Route = createFileRoute('/app/bots/')({
   loader: () => botsFn(),
+  head: () => tabTitle('Bots'),
   component: BotsPage,
 })
 

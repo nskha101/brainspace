@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Loader2, Search as SearchIcon } from 'lucide-react'
 import { searchFn } from '../lib/api'
 import { Badge } from '../components/ui'
-import { cn, spaceHref, timeAgo } from '../lib/utils'
+import { cn, spaceHref, tabTitle, timeAgo } from '../lib/utils'
 
 type Space = 'all' | 'team' | 'me'
 type S = { q?: string; space?: Space }
@@ -18,6 +18,7 @@ export const Route = createFileRoute('/app/search')({
     q: typeof s.q === 'string' ? s.q : undefined,
     space: s.space === 'team' || s.space === 'me' ? s.space : undefined,
   }),
+  head: ({ match }) => tabTitle(match.search.q ? `${match.search.q} · Search` : 'Search'),
   component: SearchPage,
 })
 

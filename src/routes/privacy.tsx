@@ -1,8 +1,9 @@
 import { createFileRoute } from '@tanstack/react-router'
 import { LegalPage } from '../components/LegalPage'
+import { tabTitle } from '../lib/utils'
 
 export const Route = createFileRoute('/privacy')({
-  head: () => ({ meta: [{ title: 'Privacy policy · Brainspace' }] }),
+  head: () => tabTitle('Privacy policy'),
   component: Privacy,
 })
 

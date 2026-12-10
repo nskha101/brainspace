@@ -6,10 +6,11 @@ import { artifactsFn, writeFn } from '../lib/api'
 import { ARTIFACT_MARKER } from '../lib/artifact-frame'
 import { PathDialog } from '../components/FileDialogs'
 import { Button, Empty, PageHeader } from '../components/ui'
-import { spaceHref, errMessage, timeAgo } from '../lib/utils'
+import { errMessage, spaceHref, tabTitle, timeAgo } from '../lib/utils'
 
 export const Route = createFileRoute('/app/artifacts')({
   loader: () => artifactsFn(),
+  head: () => tabTitle('Artifacts'),
   component: ArtifactsPage,
 })
 

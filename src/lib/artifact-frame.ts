@@ -16,6 +16,13 @@ export const ARTIFACT_MARKER = '<meta name="brainspace" content="artifact">'
 export const tagAttr = (tag: string, name: string) =>
   tag.match(new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i'))?.slice(1).find((v) => v !== undefined)
 
+/** The text of an HTML page's <title>, or null when it has none. */
+export function htmlTitle(html: string | null | undefined) {
+  const title = html?.slice(0, 20_000).match(/<title[^>]*>([^<]{1,120})<\/title>/i)?.[1]?.trim()
+  if (!title) return null
+  return title.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'")
+}
+
 export function isArtifactHtml(html: string | null | undefined) {
   if (!html) return false
   // The tag belongs in <head>, so the start of the page is enough to look at.

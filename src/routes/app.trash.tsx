@@ -4,10 +4,11 @@ import { toast } from 'sonner'
 import { listTrashFn, purgeFn, restoreTrashFn } from '../lib/api'
 import { ConfirmDialog } from '../components/FileDialogs'
 import { Button, Empty, PageHeader } from '../components/ui'
-import { errMessage, timeAgo } from '../lib/utils'
+import { errMessage, tabTitle, timeAgo } from '../lib/utils'
 
 export const Route = createFileRoute('/app/trash')({
   loader: () => listTrashFn(),
+  head: () => tabTitle('Trash'),
   component: TrashPage,
 })
 

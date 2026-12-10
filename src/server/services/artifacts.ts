@@ -4,7 +4,7 @@ import { TEAM, canReadSpace } from '../actor'
 import { getDb, node, user } from '../db'
 import { AppError, forbidden, invalid, notFound } from '../errors'
 import { appUrl } from '../env'
-import { ARTIFACT_CDNS, ARTIFACT_MARKER, isArtifactHtml, tagAttr } from '../../lib/artifact-frame'
+import { ARTIFACT_CDNS, ARTIFACT_MARKER, htmlTitle, isArtifactHtml, tagAttr } from '../../lib/artifact-frame'
 import { displayPath, mimeFor, parentOf } from '../paths'
 import { accessView, canSee, effectiveAudience } from './access'
 import * as dbs from './databases'
@@ -55,8 +55,8 @@ export async function listArtifacts(actor: Actor) {
 
 /** What to call an artifact in a list: its <title>, else its file name, else its folder for an index.html. */
 function artifactTitle(n: { name: string; path: string; content: string | null }) {
-  const title = n.content?.slice(0, 20_000).match(/<title[^>]*>([^<]{1,120})<\/title>/i)?.[1]?.trim()
-  if (title) return title.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'")
+  const title = htmlTitle(n.content)
+  if (title) return title
   const base = n.name.replace(/\.html?$/i, '')
   const folder = parentOf(n.path).split('/').pop()
   return base.toLowerCase() === 'index' && folder ? folder : base

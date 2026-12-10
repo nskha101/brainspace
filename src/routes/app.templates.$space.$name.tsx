@@ -6,10 +6,11 @@ import { promoteFn, templateFn } from '../lib/api'
 import { Badge, Button, CopyField, ItemIcon } from '../components/ui'
 import { MarkdownEditor } from '../components/Editor'
 import { CheckRow, UseTemplateDialog, templateHref } from '../components/TemplateForms'
-import { errMessage, spaceHref, timeAgo } from '../lib/utils'
+import { errMessage, spaceHref, tabTitle, timeAgo } from '../lib/utils'
 
 export const Route = createFileRoute('/app/templates/$space/$name')({
   loader: ({ params }) => templateFn({ data: { path: `/${params.space}/templates/${params.name}` } }),
+  head: ({ loaderData }) => tabTitle(loaderData && `${loaderData.title} template`),
   component: TemplatePage,
 })
 

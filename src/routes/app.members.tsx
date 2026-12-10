@@ -5,10 +5,11 @@ import { Link2, UserPlus } from 'lucide-react'
 import { inviteFn, membersFn, removeMemberFn, revokeInviteFn, setAutoJoinFn, setRoleFn } from '../lib/api'
 import { ConfirmDialog } from '../components/FileDialogs'
 import { Avatar, Badge, Button, CopyField, Input, Modal, PageHeader, Select } from '../components/ui'
-import { ROLE_LABEL, errMessage, timeAgo } from '../lib/utils'
+import { errMessage, ROLE_LABEL, tabTitle, timeAgo } from '../lib/utils'
 
 export const Route = createFileRoute('/app/members')({
   loader: () => membersFn(),
+  head: () => tabTitle('Members'),
   component: MembersPage,
 })
 

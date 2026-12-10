@@ -2,9 +2,11 @@ import { Link, createFileRoute } from '@tanstack/react-router'
 import { authConfigFn } from '../lib/api'
 import { Wordmark } from '../components/Logo'
 import { AgentSetup } from '../components/AgentSetup'
+import { tabTitle } from '../lib/utils'
 
 export const Route = createFileRoute('/docs')({
   loader: () => authConfigFn(),
+  head: () => tabTitle('Connect an agent'),
   component: Docs,
 })
 

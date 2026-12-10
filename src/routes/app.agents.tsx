@@ -6,13 +6,14 @@ import { apiKeysFn, authConfigFn, createApiKeyFn, oauthAgentsFn, revokeApiKeyFn,
 import { AgentSetup } from '../components/AgentSetup'
 import { repoClaudeSettings } from '../lib/agent-links'
 import { Badge, Button, CopyField, Empty, Input, Modal, PageHeader } from '../components/ui'
-import { errMessage, timeAgo } from '../lib/utils'
+import { errMessage, tabTitle, timeAgo } from '../lib/utils'
 
 export const Route = createFileRoute('/app/agents')({
   loader: async () => {
     const [keys, agents, config] = await Promise.all([apiKeysFn(), oauthAgentsFn(), authConfigFn()])
     return { keys, agents, base: config.appUrl.replace(/\/$/, '') }
   },
+  head: () => tabTitle('Agents'),
   component: AgentsPage,
 })
 

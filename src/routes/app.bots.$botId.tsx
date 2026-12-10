@@ -10,10 +10,11 @@ import { ShareButton, namesList } from '../components/Share'
 import { SaveTemplateDialog } from '../components/TemplateForms'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../components/table'
 import { ConnLogo } from '../components/AddConnection'
-import { botRunStart, cn, errMessage, spaceHref, timeAgo } from '../lib/utils'
+import { botRunStart, cn, errMessage, spaceHref, tabTitle, timeAgo } from '../lib/utils'
 
 export const Route = createFileRoute('/app/bots/$botId')({
   loader: ({ params }) => botFn({ data: { id: params.botId } }),
+  head: ({ loaderData }) => tabTitle(loaderData?.name),
   component: BotPage,
 })
 

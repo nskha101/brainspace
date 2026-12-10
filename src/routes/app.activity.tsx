@@ -3,9 +3,11 @@ import { useState } from 'react'
 import { activityFn } from '../lib/api'
 import { ActivityRow, type ActivityItem } from '../components/ActivityRow'
 import { Button, Empty, PageHeader } from '../components/ui'
+import { tabTitle } from '../lib/utils'
 
 export const Route = createFileRoute('/app/activity')({
   loader: () => activityFn({ data: {} }),
+  head: () => tabTitle('Activity'),
   component: ActivityPage,
 })
 

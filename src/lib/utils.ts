@@ -3,6 +3,9 @@ import { twMerge } from 'tailwind-merge'
 
 export const cn = (...inputs: ClassValue[]) => twMerge(clsx(inputs))
 
+/** A route's `head` for a page called `name`, so its browser tab reads "Bots · Brainspace". */
+export const tabTitle = (name?: string | null) => ({ meta: [{ title: name ? `${name} · Brainspace` : 'Brainspace' }] })
+
 export function timeAgo(ms: number) {
   const s = Math.round((Date.now() - ms) / 1000)
   if (s < 45) return 'just now'

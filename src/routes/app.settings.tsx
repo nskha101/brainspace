@@ -5,13 +5,14 @@ import { aiSettingsFn, getWorkspaceFn, renameWorkspaceFn, setAiSettingsFn } from
 import { ArrowRight, KeyRound } from 'lucide-react'
 import { Button, Field, Input, PageHeader, Textarea } from '../components/ui'
 import { clearMeCache } from '../lib/me'
-import { errMessage } from '../lib/utils'
+import { errMessage, tabTitle } from '../lib/utils'
 
 export const Route = createFileRoute('/app/settings')({
   loader: async () => {
     const [ws, ai] = await Promise.all([getWorkspaceFn(), aiSettingsFn()])
     return { ...ws, ai }
   },
+  head: () => tabTitle('Workspace settings'),
   component: SettingsPage,
 })
 

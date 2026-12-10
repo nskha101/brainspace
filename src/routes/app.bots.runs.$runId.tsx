@@ -5,10 +5,11 @@ import { AlertTriangle, Brain, ChevronDown, ChevronRight, GitFork, Lock, Message
 import { botRunCancelFn, botRunGetFn } from '../lib/api'
 import { Button } from '../components/ui'
 import { RunStatus, duration } from '../components/FlowForms'
-import { botRunStart, cn, errMessage, timeAgo } from '../lib/utils'
+import { botRunStart, cn, errMessage, tabTitle, timeAgo } from '../lib/utils'
 
 export const Route = createFileRoute('/app/bots/runs/$runId')({
   loader: ({ params }) => botRunGetFn({ data: { id: params.runId } }),
+  head: ({ loaderData }) => tabTitle(loaderData && `${loaderData.bot} run`),
   component: RunPage,
 })
 

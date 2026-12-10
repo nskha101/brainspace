@@ -5,10 +5,11 @@ import { Lock, Plus } from 'lucide-react'
 import { skillsFn, writeFn } from '../lib/api'
 import { PathDialog } from '../components/FileDialogs'
 import { Badge, Button, Empty, ItemIcon, PageHeader } from '../components/ui'
-import { spaceHref, errMessage, timeAgo } from '../lib/utils'
+import { errMessage, spaceHref, tabTitle, timeAgo } from '../lib/utils'
 
 export const Route = createFileRoute('/app/skills')({
   loader: () => skillsFn(),
+  head: () => tabTitle('Skills'),
   component: SkillsPage,
 })
 

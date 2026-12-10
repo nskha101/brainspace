@@ -7,10 +7,11 @@ import { Badge, Button, ItemIcon, Textarea } from '../components/ui'
 import { FlowDiagram, Label, describeRunStep } from '../components/FlowDiagram'
 import { RunStatus, duration } from '../components/FlowForms'
 import { MarkdownEditor } from '../components/Editor'
-import { cn, errMessage, timeAgo } from '../lib/utils'
+import { cn, errMessage, tabTitle, timeAgo } from '../lib/utils'
 
 export const Route = createFileRoute('/app/flows/runs/$runId')({
   loader: ({ params }) => flowRunGetFn({ data: { id: params.runId } }),
+  head: ({ loaderData }) => tabTitle(loaderData && `${loaderData.title} run`),
   component: RunPage,
 })
 

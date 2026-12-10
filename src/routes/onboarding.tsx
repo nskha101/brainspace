@@ -4,7 +4,7 @@ import { toast } from 'sonner'
 import { createWorkspaceFn, getMe } from '../lib/api'
 import { Wordmark } from '../components/Logo'
 import { Button, Input } from '../components/ui'
-import { errMessage, suggestWorkspaceName } from '../lib/utils'
+import { errMessage, suggestWorkspaceName, tabTitle } from '../lib/utils'
 
 export const Route = createFileRoute('/onboarding')({
   beforeLoad: async () => {
@@ -12,6 +12,7 @@ export const Route = createFileRoute('/onboarding')({
     if (!me) throw redirect({ to: '/login' })
     return { me }
   },
+  head: () => tabTitle('Name your workspace'),
   component: Onboarding,
 })
 

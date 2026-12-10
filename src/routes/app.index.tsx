@@ -5,11 +5,12 @@ import { homeFn } from '../lib/api'
 import { ActivityRow } from '../components/ActivityRow'
 import { RunStatus, when } from '../components/FlowForms'
 import { Badge, CopyField, ItemIcon } from '../components/ui'
-import { cn, readsSummary, spaceHref, timeAgo } from '../lib/utils'
+import { cn, readsSummary, spaceHref, tabTitle, timeAgo } from '../lib/utils'
 import { ConnLogo } from '../components/AddConnection'
 
 export const Route = createFileRoute('/app/')({
   loader: () => homeFn(),
+  head: () => tabTitle('Home'),
   component: Home,
 })
 
