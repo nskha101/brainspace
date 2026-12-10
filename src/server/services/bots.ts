@@ -965,10 +965,23 @@ export async function addEvent(
 }
 
 export async function addUsage(runId: string, tokens: number, cachedTokens = 0) {
-  await getDb()
-    .update(botRun)
-    .set({ steps: sql`${botRun.steps} + 1`, tokens: sql`${botRun.tokens} + ${tokens}`, cachedTokens: sql`${botRun.cachedTokens} + ${cachedTokens}` })
-    .where(eq(botRun.id, runId))
+  // The count is bookkeeping, like a step. When the database is overloaded it refuses writes for a few
+  // seconds, and a run (or one of its subagents) shouldn't die over a missed count: try a few times, then go on.
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await getDb()
+        .update(botRun)
+        .set({ steps: sql`${botRun.steps} + 1`, tokens: sql`${botRun.tokens} + ${tokens}`, cachedTokens: sql`${botRun.cachedTokens} + ${cachedTokens}` })
+        .where(eq(botRun.id, runId))
+      return
+    } catch (err) {
+      if (attempt >= 3) {
+        console.error('[bots] run usage not saved', runId, (err as Error).message)
+        return
+      }
+      await new Promise((r) => setTimeout(r, 250 * attempt))
+    }
+  }
 }
 
 export async function runStatus(runId: string) {

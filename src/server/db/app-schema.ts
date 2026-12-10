@@ -152,6 +152,10 @@ export const node = sqliteTable(
       .where(sql`deleted_at is null`),
     index('node_parent').on(t.workspaceId, t.spaceId, t.parentId),
     index('node_updated').on(t.workspaceId, t.updatedAt),
+    // Every request looks up the restricted folders. Without this it reads every live file in the space to find a handful.
+    index('node_restricted')
+      .on(t.workspaceId, t.spaceId)
+      .where(sql`access_users is not null and deleted_at is null`),
   ],
 )
 

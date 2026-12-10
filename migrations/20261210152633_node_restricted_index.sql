@@ -1,0 +1,1 @@
+CREATE INDEX `node_restricted` ON `node` (`workspace_id`,`drive_id`) WHERE access_users is not null and deleted_at is null;
