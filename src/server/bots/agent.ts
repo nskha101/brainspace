@@ -826,6 +826,8 @@ export class BrainBot extends Agent<Env, State> {
     if (!b) return
     const [run] = await getDb().select().from(botRun).where(eq(botRun.id, runId))
     if (!run) return
+    /** Set once the loop has finished, so a failure after that isn't taken for a failed run. */
+    let summary: string | undefined
     try {
       const actor = await botActor(b, run.startedBy)
       const ai = await aiSettings(b.workspaceId)
@@ -865,7 +867,7 @@ export class BrainBot extends Agent<Env, State> {
       }
       // No steps yet reads as "Thinking…": the run has its turn now, which matters to someone who was told it was busy.
       await onStep?.([])
-      const summary = await runLoop({
+      summary = await runLoop({
         bot: b,
         actor,
         runId,
@@ -891,7 +893,14 @@ export class BrainBot extends Agent<Env, State> {
       }
     } catch (err) {
       const message = errorText(err)
-      const failed = await finishRun(b, runId, { status: 'failed', error: message })
+      // The work was done and only closing the run failed: it still succeeded, so say that if the database now takes it.
+      // If it won't take either ending, the run is left for the stale sweep rather than thrown out of here.
+      const failed = await finishRun(b, runId, summary === undefined ? { status: 'failed', error: message } : { status: 'succeeded', summary })
+        .then((closed) => closed && summary === undefined)
+        .catch((e) => {
+          console.error('[bots] run not closed', this.name, runId, (e as Error).message)
+          return false
+        })
       if (failed) {
         await addEvent(b, runId, { kind: 'note', output: message, ok: false }).catch(() => {})
         const actor = await botActor(b, run.startedBy).catch(() => null)

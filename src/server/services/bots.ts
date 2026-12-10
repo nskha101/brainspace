@@ -5,6 +5,7 @@ import type { BrainBot } from '../bots/agent'
 import { OPEN_BOT, toolNamesFor, type BotScope, type SlackBlock } from '../bots/tools'
 import { newId, randomToken, sha256Hex } from '../crypto'
 import { WORKSPACE_BOT_OWNER, bot, botRun, botRunEvent, flow, flowRun, getDb, user, type BotPaths, type BotRunStatus } from '../db'
+import { patiently } from '../db/retry'
 import { appUrl, getEnv } from '../env'
 import { AppError, forbidden, invalid, notFound } from '../errors'
 import { publishSystemChange } from '../live'
@@ -947,57 +948,64 @@ export async function addEvent(
   e: { kind: 'say' | 'think' | 'tool' | 'subagent' | 'note'; agent?: string | null; name?: string | null; input?: string | null; output?: string | null; ok?: boolean },
 ) {
   const row = { runId, kind: e.kind, agent: e.agent ?? null, name: e.name ?? null, input: clip(e.input), output: clip(e.output), ok: e.ok !== false }
-  // A step is the run's log, not its work. The database can refuse a write for a moment under load,
-  // and a run shouldn't fail over one lost line: try a few times, then go on without it.
-  for (let attempt = 1; ; attempt++) {
-    try {
-      await getDb().insert(botRunEvent).values(row)
-      break
-    } catch (err) {
-      if (attempt >= 3) {
-        console.error('[bots] run event not saved', runId, e.kind, (err as Error).message)
-        return
-      }
-      await new Promise((r) => setTimeout(r, 250 * attempt))
-    }
+  // A step is the run's log, not its work. The database can refuse writes for seconds at a time under
+  // load, and a run shouldn't fail over one lost line: wait it out, then go on without it. If a try
+  // landed before its error came back the line shows twice, which is the smaller harm.
+  try {
+    await patiently('run event', () => getDb().insert(botRunEvent).values(row))
+  } catch (err) {
+    console.error('[bots] run event not saved', runId, e.kind, (err as Error).message)
+    return
   }
   notify(b, 'bot_run_event')
 }
 
 export async function addUsage(runId: string, tokens: number, cachedTokens = 0) {
-  // The count is bookkeeping, like a step. When the database is overloaded it refuses writes for a few
-  // seconds, and a run (or one of its subagents) shouldn't die over a missed count: try a few times, then go on.
-  for (let attempt = 1; ; attempt++) {
-    try {
-      await getDb()
+  // The count is bookkeeping, like a step: a run (or one of its subagents) shouldn't die over a missed one.
+  try {
+    await patiently('run usage', () =>
+      getDb()
         .update(botRun)
         .set({ steps: sql`${botRun.steps} + 1`, tokens: sql`${botRun.tokens} + ${tokens}`, cachedTokens: sql`${botRun.cachedTokens} + ${cachedTokens}` })
-        .where(eq(botRun.id, runId))
-      return
-    } catch (err) {
-      if (attempt >= 3) {
-        console.error('[bots] run usage not saved', runId, (err as Error).message)
-        return
-      }
-      await new Promise((r) => setTimeout(r, 250 * attempt))
-    }
+        .where(eq(botRun.id, runId)),
+    )
+  } catch (err) {
+    console.error('[bots] run usage not saved', runId, (err as Error).message)
   }
 }
 
+/** The run's status, waiting out a database that is refusing work for a moment. */
 export async function runStatus(runId: string) {
-  const [r] = await getDb().select({ status: botRun.status }).from(botRun).where(eq(botRun.id, runId))
+  const [r] = await patiently('run status', () => getDb().select({ status: botRun.status }).from(botRun).where(eq(botRun.id, runId)))
   return r?.status
 }
 
-/** Close a run. A run that was already closed (cancelled, say) keeps its first ending. */
+/**
+ * Close a run. A run that was already closed (cancelled, say) keeps its first ending.
+ *
+ * A run that isn't closed stays "running" until the stale sweep fails it, whatever it did, so
+ * this waits out a database that is refusing writes instead of giving up on the first error.
+ */
 export async function finishRun(b: BotRow, runId: string, end: { status: 'succeeded' | 'failed' | 'cancelled'; summary?: string | null; error?: string | null }) {
-  const closed = await getDb()
-    .update(botRun)
-    .set({ status: end.status, summary: end.summary ?? null, error: end.error ?? null, finishedAt: new Date() })
-    .where(and(eq(botRun.id, runId), inArray(botRun.status, ['queued', 'running'])))
-    .returning({ id: botRun.id, flowRunId: botRun.flowRunId })
+  const summary = end.summary ?? null
+  const error = end.error ?? null
+  const closed = await patiently('close run', async (attempt) => {
+    const rows = await getDb()
+      .update(botRun)
+      .set({ status: end.status, summary, error, finishedAt: new Date() })
+      .where(and(eq(botRun.id, runId), inArray(botRun.status, ['queued', 'running'])))
+      .returning({ id: botRun.id, flowRunId: botRun.flowRunId })
+    if (rows.length || !attempt) return rows
+    // An earlier try may have landed before its error came back. If the run now ends the way this
+    // call was ending it, that was this call, and the rest of closing it is still owed.
+    const [now] = await getDb().select({ id: botRun.id, flowRunId: botRun.flowRunId, status: botRun.status, summary: botRun.summary, error: botRun.error }).from(botRun).where(eq(botRun.id, runId))
+    return now && now.status === end.status && now.summary === summary && now.error === error ? [{ id: now.id, flowRunId: now.flowRunId }] : []
+  })
   if (!closed.length) return false
-  await getDb().update(bot).set({ lastStatus: end.status }).where(and(eq(bot.id, b.id), eq(bot.lastRunId, runId)))
+  // The run is closed. What follows tells others about it, and none of it should undo that.
+  await patiently('bot status', () => getDb().update(bot).set({ lastStatus: end.status }).where(and(eq(bot.id, b.id), eq(bot.lastRunId, runId)))).catch((err) =>
+    console.error('[bots] bot status not saved', b.id, runId, (err as Error).message),
+  )
   notify(b, `bot_run_${end.status}`)
   await tellFlow(closed[0]!, end.status)
   return true

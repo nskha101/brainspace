@@ -138,7 +138,12 @@ export async function runLoop(opts: {
   }
 
   for (let turn = resume ? resume.turn + 1 : 0; turn < turns; turn++) {
-    if ((await runStatus(runId)) !== 'running') throw new AppError('conflict', 'The run was cancelled.')
+    // Asked so a cancelled run stops. If the database can't say, even after waiting, the run goes on: not knowing isn't a cancel.
+    const status = await runStatus(runId).catch((err) => {
+      console.warn('[bots] run status not read', runId, (err as Error).message)
+      return 'running' as const
+    })
+    if (status !== 'running') throw new AppError('conflict', 'The run was cancelled.')
     const last = turn === turns - 1 || Date.now() - started > BUDGET_MS
     for (const added of (await opts.more?.()) ?? []) messages.push(await said(added))
     save(turn - 1, [])

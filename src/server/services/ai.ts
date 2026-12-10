@@ -139,35 +139,58 @@ async function readCompletion(res: Response, model: string): Promise<{ text: str
   }
   let text = ''
   let tokens = 0
-  let buffer = ''
-  const take = (line: string) => {
-    if (!line.startsWith('data:')) return
-    const payload = line.slice(5).trim()
-    if (!payload || payload === '[DONE]') return
-    let chunk: Completion
-    try {
-      chunk = JSON.parse(payload) as Completion
-    } catch {
-      return
-    }
+  await readSse<Completion>(res.body, (chunk) => {
     if (chunk.error) {
       const msg = typeof chunk.error === 'string' ? chunk.error : chunk.error.message
       throw new AppError('upstream', `AI Gateway (${model}) stopped mid-answer: ${msg ?? 'no details'}`)
     }
     text += chunk.choices?.[0]?.delta?.content ?? ''
     if (chunk.usage?.total_tokens) tokens = chunk.usage.total_tokens
-  }
-  const reader = res.body.pipeThrough(new TextDecoderStream()).getReader()
-  for (;;) {
-    const { value, done } = await reader.read()
-    if (done) break
-    buffer += value
-    const lines = buffer.split('\n')
-    buffer = lines.pop() ?? ''
-    for (const line of lines) take(line.trimEnd())
-  }
-  take(buffer.trimEnd())
+  })
   return { text, tokens }
+}
+
+/**
+ * Read a streamed completion, handing each chunk to `take` as it arrives. `alive` is called
+ * whenever bytes come in. Resolves to whether the stream said it was done, which a connection
+ * that drops halfway doesn't.
+ */
+async function readSse<T>(body: ReadableStream, take: (chunk: T) => void, alive?: () => void): Promise<boolean> {
+  let buffer = ''
+  let done = false
+  const line = (raw: string) => {
+    if (!raw.startsWith('data:')) return
+    const payload = raw.slice(5).trim()
+    if (!payload) return
+    if (payload === '[DONE]') {
+      done = true
+      return
+    }
+    let chunk: T
+    try {
+      chunk = JSON.parse(payload) as T
+    } catch {
+      return
+    }
+    take(chunk)
+  }
+  const reader = body.pipeThrough(new TextDecoderStream()).getReader()
+  try {
+    for (;;) {
+      const { value, done: end } = await reader.read()
+      if (end) break
+      alive?.()
+      buffer += value
+      const lines = buffer.split('\n')
+      buffer = lines.pop() ?? ''
+      for (const l of lines) line(l.trimEnd())
+    }
+    line(buffer.trimEnd())
+  } finally {
+    // Stopping early (a chunk carried an error) shouldn't leave the connection open.
+    reader.cancel().catch(() => {})
+  }
+  return done
 }
 
 export const DEFAULT_DECISION_MODEL = 'typesafe-ai/jev'
@@ -281,11 +304,157 @@ export async function modelSeesImages(model: string) {
 
 export type ToolSpec = { name: string; description: string; parameters: Record<string, unknown> }
 
+type ToolTurn = { text: string; reasoning: string; calls: ToolCall[]; tokens: number; cachedTokens: number }
+type ToolUsage = { total_tokens?: number; prompt_tokens_details?: { cached_tokens?: number } }
+type ReasoningDetail = { type?: string; text?: string; summary?: string; index?: number }
+type ToolAnswer = {
+  content?: string | null
+  /** What the model thought before answering, when it shows that. AI Gateway returns it unless the request excludes it. */
+  reasoning?: string | null
+  reasoning_details?: ReasoningDetail[]
+  tool_calls?: { index?: number; id?: string; function?: { name?: string; arguments?: string } }[]
+}
+type ToolCompletion = {
+  choices?: { message?: ToolAnswer; delta?: ToolAnswer; finish_reason?: string | null }[]
+  usage?: ToolUsage | null
+  error?: { message?: string } | string
+}
+
+/** How long a turn may go without a byte from the gateway before it is given up on. */
+const TURN_IDLE_MS = 3 * 60_000
+/** Before a turn that failed on the gateway's side is sent once more. */
+const TURN_RETRY_MS = 2_000
+
+/** Errors that say the gateway or the connection failed, not the request. The same turn can be sent again. */
+const sendAgain = new WeakSet<Error>()
+const again = (message: string) => {
+  const err = new AppError('upstream', message)
+  sendAgain.add(err)
+  return err
+}
+
+/** The readable part of a model's reasoning: some providers fill only the structured details. */
+const detailText = (d: ReasoningDetail) => (d.type === 'reasoning.summary' ? d.summary : d.type === 'reasoning.text' ? d.text : '') ?? ''
+
+const toolTurn = (m: { text: string; reasoning: string; details: string; calls: { id: string; name: string; arguments: string }[]; usage: ToolUsage | null | undefined }): ToolTurn => ({
+  text: m.text,
+  reasoning: (m.reasoning.trim() ? m.reasoning : m.details).trim(),
+  calls: m.calls.filter((c) => c.name).map((c, i) => ({ id: c.id || `call_${i}`, name: c.name, arguments: c.arguments || '{}' })),
+  tokens: m.usage?.total_tokens ?? 0,
+  cachedTokens: m.usage?.prompt_tokens_details?.cached_tokens ?? 0,
+})
+
+/**
+ * Put a turn back together from its stream. Text and reasoning arrive in pieces. So does each
+ * tool call: its id and name come first, then its arguments a fragment at a time, with `index`
+ * saying which call a fragment belongs to.
+ */
+export async function readToolTurn(res: Response, model: string, alive?: () => void): Promise<ToolTurn> {
+  if (!res.body || !(res.headers.get('content-type') ?? '').includes('text/event-stream')) {
+    const data = (await res.json().catch(() => ({}))) as ToolCompletion
+    const m = data.choices?.[0]?.message
+    return toolTurn({
+      text: m?.content ?? '',
+      reasoning: typeof m?.reasoning === 'string' ? m.reasoning : '',
+      details: (m?.reasoning_details ?? []).map(detailText).filter(Boolean).join('\n\n'),
+      calls: (m?.tool_calls ?? []).map((c) => ({ id: c.id ?? '', name: c.function?.name ?? '', arguments: c.function?.arguments ?? '' })),
+      usage: data.usage,
+    })
+  }
+  let text = ''
+  let reasoning = ''
+  let details = ''
+  let detailAt: number | undefined
+  let usage: ToolUsage | undefined
+  let finished = false
+  const calls: { id: string; name: string; arguments: string }[] = []
+  const byIndex = new Map<number, (typeof calls)[number]>()
+  const done = await readSse<ToolCompletion>(
+    res.body,
+    (chunk) => {
+      if (chunk.error) {
+        const msg = typeof chunk.error === 'string' ? chunk.error : chunk.error.message
+        throw again(`AI Gateway (${model}) stopped mid-answer: ${msg ?? 'no details'}`)
+      }
+      if (chunk.usage) usage = chunk.usage
+      const choice = chunk.choices?.[0]
+      if (!choice) return
+      if (choice.finish_reason) finished = true
+      const d = choice.delta
+      if (!d) return
+      text += d.content ?? ''
+      if (typeof d.reasoning === 'string') reasoning += d.reasoning
+      for (const r of d.reasoning_details ?? []) {
+        const piece = detailText(r)
+        if (!piece) continue
+        // Pieces of one thought run together. A new index is a new thought.
+        if (details && r.index !== detailAt) details += '\n\n'
+        detailAt = r.index
+        details += piece
+      }
+      for (const [i, t] of (d.tool_calls ?? []).entries()) {
+        const index = t.index ?? i
+        let call = byIndex.get(index)
+        // A different id at the same index is another call, from a provider that doesn't number them.
+        if (!call || (t.id && call.id && t.id !== call.id)) {
+          call = { id: '', name: '', arguments: '' }
+          byIndex.set(index, call)
+          calls.push(call)
+        }
+        if (t.id) call.id = t.id
+        call.name += t.function?.name ?? ''
+        call.arguments += t.function?.arguments ?? ''
+      }
+    },
+    alive,
+  )
+  // Half a turn isn't a turn: tool calls cut short would run with broken arguments.
+  if (!done && !finished) throw again(`AI Gateway (${model}) closed the connection before the answer finished.`)
+  return toolTurn({ text, reasoning, details, calls, usage })
+}
+
+/** Send one turn and read the answer. Any failure that isn't the request's own fault is marked as safe to send again. */
+async function sendToolTurn(key: string, model: string, body: string): Promise<ToolTurn> {
+  // Not a limit on the whole turn, which can run long: a limit on silence. Every chunk pushes it back.
+  const ctl = new AbortController()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const alive = () => {
+    clearTimeout(timer)
+    timer = setTimeout(() => ctl.abort(), TURN_IDLE_MS)
+  }
+  alive()
+  try {
+    const res = await fetch(`${GATEWAY}/chat/completions`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json', 'X-Title': 'Brainspace bots' },
+      body,
+      signal: ctl.signal,
+    })
+    if (!res.ok) {
+      const data = (await res.json().catch(() => ({}))) as ToolCompletion
+      const msg = typeof data.error === 'string' ? data.error : data.error?.message
+      const text = `AI Gateway (${model}) returned HTTP ${res.status}: ${msg ?? 'no details'}`
+      // 5xx (524 is the gateway's own timeout) and 408 are the gateway's trouble. Anything else is ours to fix.
+      if (res.status >= 500 || res.status === 408) throw again(text)
+      throw new AppError('upstream', text, {
+        hint: res.status === 404 || res.status === 400 ? 'Check the model id against the AI Gateway model list. The model has to support tool calling.' : res.status === 401 ? 'The workspace AI key was rejected. An admin can replace it in Settings → AI.' : undefined,
+      })
+    }
+    return await readToolTurn(res, model, alive)
+  } catch (err) {
+    if (err instanceof AppError) throw err
+    if (ctl.signal.aborted) throw again(`AI Gateway (${model}) sent nothing for ${TURN_IDLE_MS / 60_000} minutes.`)
+    throw again(`AI Gateway (${model}) couldn't be reached: ${(err as Error)?.message ?? String(err)}`)
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 /** One model turn that may ask for tools. The caller runs them and calls again. */
 export async function chatTools(
   workspaceId: string,
   opts: { model?: string | null; messages: ToolMessage[]; tools: ToolSpec[]; maxTokens?: number },
-): Promise<{ text: string; reasoning: string; calls: ToolCall[]; model: string; tokens: number; cachedTokens: number }> {
+): Promise<ToolTurn & { model: string }> {
   const s = await aiSettings(workspaceId)
   if (!s.key) {
     throw new AppError('invalid', 'AI is not set up for this workspace.', {
@@ -293,49 +462,27 @@ export async function chatTools(
     })
   }
   const model = opts.model || s.model
-  const res = await fetch(`${GATEWAY}/chat/completions`, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${s.key}`, 'Content-Type': 'application/json', 'X-Title': 'Brainspace bots' },
-    body: JSON.stringify({
-      model,
-      messages: opts.messages,
-      ...(opts.tools.length ? { tools: opts.tools.map((t) => ({ type: 'function', function: t })), tool_choice: 'auto' } : {}),
-      ...(opts.maxTokens ? { max_tokens: opts.maxTokens } : {}),
-      // Each turn of a bot run resends the run so far with a little more on the end. Cached, that prefix
-      // costs a fraction of fresh input. Anthropic models need the cache markers the gateway adds here;
-      // Google, OpenAI and DeepSeek cache by themselves.
-      providerOptions: { gateway: { caching: 'auto' } },
-    }),
-    signal: AbortSignal.timeout(5 * 60_000),
-  })
-  const data = (await res.json().catch(() => ({}))) as {
-    choices?: {
-      message?: {
-        content?: string | null
-        /** What the model thought before answering, when it shows that. AI Gateway returns it unless the request excludes it. */
-        reasoning?: string | null
-        reasoning_details?: { type?: string; text?: string; summary?: string }[]
-        tool_calls?: { id: string; function?: { name?: string; arguments?: string } }[]
-      }
-    }[]
-    usage?: { total_tokens?: number; prompt_tokens_details?: { cached_tokens?: number } }
-    error?: { message?: string } | string
-  }
-  if (!res.ok) {
-    const msg = typeof data.error === 'string' ? data.error : data.error?.message
-    throw new AppError('upstream', `AI Gateway (${model}) returned HTTP ${res.status}: ${msg ?? 'no details'}`, {
-      hint: res.status === 404 || res.status === 400 ? 'Check the model id against the AI Gateway model list. The model has to support tool calling.' : res.status === 401 ? 'The workspace AI key was rejected. An admin can replace it in Settings → AI.' : undefined,
-    })
-  }
-  const m = data.choices?.[0]?.message
-  // Some providers fill only the structured details: their readable parts are the same text.
-  const details = (m?.reasoning_details ?? []).map((d) => (d.type === 'reasoning.summary' ? d.summary : d.type === 'reasoning.text' ? d.text : '') ?? '').filter(Boolean)
-  return {
-    text: m?.content ?? '',
-    reasoning: (typeof m?.reasoning === 'string' && m.reasoning.trim() ? m.reasoning : details.join('\n\n')).trim(),
-    calls: (m?.tool_calls ?? []).filter((c) => c.function?.name).map((c, i) => ({ id: c.id || `call_${i}`, name: c.function!.name!, arguments: c.function!.arguments || '{}' })),
+  const body = JSON.stringify({
     model,
-    tokens: data.usage?.total_tokens ?? 0,
-    cachedTokens: data.usage?.prompt_tokens_details?.cached_tokens ?? 0,
+    messages: opts.messages,
+    ...(opts.tools.length ? { tools: opts.tools.map((t) => ({ type: 'function', function: t })), tool_choice: 'auto' } : {}),
+    ...(opts.maxTokens ? { max_tokens: opts.maxTokens } : {}),
+    // Streamed, because the gateway drops a connection that carries nothing for about two minutes
+    // (HTTP 524), and a turn over a long run can take a model longer than that to answer in one piece.
+    stream: true,
+    stream_options: { include_usage: true },
+    // Each turn of a bot run resends the run so far with a little more on the end. Cached, that prefix
+    // costs a fraction of fresh input. Anthropic models need the cache markers the gateway adds here;
+    // Google, OpenAI and DeepSeek cache by themselves.
+    providerOptions: { gateway: { caching: 'auto' } },
+  })
+  try {
+    return { ...(await sendToolTurn(s.key, model, body)), model }
+  } catch (err) {
+    if (!(err instanceof Error) || !sendAgain.has(err)) throw err
+    // A turn only asks: nothing has run yet, so sending it again repeats nothing.
+    console.warn('[ai] sending the turn again', model, err.message)
+    await new Promise((r) => setTimeout(r, TURN_RETRY_MS))
+    return { ...(await sendToolTurn(s.key, model, body)), model }
   }
 }

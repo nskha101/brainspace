@@ -51,6 +51,34 @@ async function attempt<T>(sql: string, read: boolean, run: () => Promise<T>): Pr
   }
 }
 
+/** D1 refusing work for the rest of a ten-second window, or because its queue is full. */
+const OVERLOADED = /D1 DB is overloaded/i
+/** Waits that outlast an overloaded window, and shorter ones for any other blip. Jitter is added on top. */
+const OVERLOAD_DELAYS = [1_000, 3_000, 7_000]
+const BLIP_DELAYS = [250, 500, 1_000]
+
+/**
+ * Run a piece of database work that is safe to do twice, trying again when D1 fails for a moment.
+ *
+ * The retries above give up within a second, which suits a page someone is waiting on. Work in
+ * the background, like a bot run, can wait: an overloaded D1 refuses everything until its window
+ * passes, so these retries are spaced to see the other side of it. A write goes through here
+ * only if repeating it does no harm, since the first try may have landed before the error came back.
+ */
+export async function patiently<T>(what: string, run: (attempt: number) => Promise<T>): Promise<T> {
+  for (let i = 0; ; i++) {
+    try {
+      return await run(i)
+    } catch (err) {
+      const message = errorChain(err)
+      const delays = OVERLOADED.test(message) ? OVERLOAD_DELAYS : BLIP_DELAYS
+      if (i >= delays.length || QUERY_FAULT.test(message)) throw err
+      console.warn(`[d1] ${what}: waiting to try again`, { try: i + 1 })
+      await sleep(delays[i]! + Math.random() * 250)
+    }
+  }
+}
+
 type Wrapped = { stmt: D1PreparedStatement; sql: string }
 // batch() only takes D1's own statements, so it needs the real one back.
 const originals = new WeakMap<object, Wrapped>()
