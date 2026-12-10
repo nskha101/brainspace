@@ -1,4 +1,4 @@
-import { aliasedTable, and, asc, desc, eq, gt, inArray, isNotNull, isNull, like, or, sql } from 'drizzle-orm'
+import { aliasedTable, and, asc, desc, eq, getTableColumns, gt, inArray, isNotNull, isNull, like, or, sql } from 'drizzle-orm'
 import { createTwoFilesPatch } from 'diff'
 import type { Actor } from '../actor'
 import { TEAM, canDeleteInSpace, canReadSpace, canTrash, canWriteSpace } from '../actor'
@@ -365,8 +365,10 @@ export async function list(actor: Actor, fullPath: string, opts: { depth?: numbe
   } else if (base !== '/') {
     conds.push(inSubtree(node.path, base))
   }
+  // A listing shows names, not text. Leaving the content out keeps a 2,000-row listing from reading
+  // megabytes of docs; nodeInfo only needs the start of an HTML page, to tell whether it is an artifact.
   const rows = await getDb()
-    .select()
+    .select({ ...getTableColumns(node), content: sql<string | null>`case when ${node.mimeType} = 'text/html' then substr(${node.content}, 1, 20000) end` })
     .from(node)
     .where(and(...conds))
     .orderBy(asc(node.path))

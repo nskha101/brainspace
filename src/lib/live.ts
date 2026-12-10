@@ -53,11 +53,16 @@ export function useLiveUpdates(workspaceId: string) {
     let pingTimer: ReturnType<typeof setInterval> | undefined
     let flushTimer: ReturnType<typeof setTimeout> | undefined
     let protectDoc = false
+    // The sidebar trees (the /app layout's loader) list every file in both spaces. A bot's steps and
+    // a flow's progress arrive many times a minute and change no file, so they don't reload the trees.
+    let treeChanged = false
 
     const flush = () => {
       const skipDoc = protectDoc
+      const skipTree = !treeChanged
       protectDoc = false
-      void router.invalidate({ filter: (m) => !(skipDoc && m.routeId === '/app/space/$') })
+      treeChanged = false
+      void router.invalidate({ filter: (m) => !(skipDoc && m.routeId === '/app/space/$') && !(skipTree && m.routeId === '/app') })
     }
     const schedule = () => {
       clearTimeout(flushTimer)
@@ -72,6 +77,7 @@ export function useLiveUpdates(workspaceId: string) {
         protectDoc = true
         window.dispatchEvent(new CustomEvent<LiveChange>(DOC_CHANGED_EVENT, { detail: c }))
       }
+      if (c.scope !== 'bots' && c.scope !== 'flows') treeChanged = true
       schedule()
     }
 
@@ -81,7 +87,10 @@ export function useLiveUpdates(workspaceId: string) {
       ws = new WebSocket(`${proto}://${location.host}/api/live`)
       ws.onopen = () => {
         // After a gap we may have missed events, so refresh once.
-        if (attempt > 0) schedule()
+        if (attempt > 0) {
+          treeChanged = true
+          schedule()
+        }
         attempt = 0
         clearInterval(pingTimer)
         pingTimer = setInterval(() => ws?.readyState === WebSocket.OPEN && ws.send('ping'), 30_000)
