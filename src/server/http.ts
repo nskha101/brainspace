@@ -207,6 +207,7 @@ export async function handleRaw(req: Request): Promise<Response | undefined> {
       return connectLive(req, await webActor(req.headers))
     }
     if (p === '/api/connections/callback') return await handleCallback(req)
+    if (p === '/api/signups/decide' && req.method === 'GET') return await (await import('./signups')).handleDecision(req)
     if (p === '/api/slack/events' && req.method === 'POST') return await (await import('./services/slack-bots')).handleSlackEvents(req)
     if (p === '/api/slack/interactions' && req.method === 'POST') return await (await import('./services/slack-account')).handleSlackInteraction(req)
     if (p === '/api/slack/account/callback') {

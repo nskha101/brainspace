@@ -16,7 +16,10 @@
     "EMAIL_FROM": "Brainspace <hello@usebrain.space>",
     // Where new sign-ups are posted: #niths-crap (needs the SLACK_BOT_TOKEN secret).
     // Set ALLOWED_EMAIL_DOMAINS (comma-separated) to only let those domains sign in.
-    "SLACK_ALERT_CHANNEL": "C0BNGV1QBTL"
+    "SLACK_ALERT_CHANNEL": "C0BNGV1QBTL",
+    // Sign-ups from other domains wait for one of the approvers to say yes on the card posted to that channel.
+    "SIGNUP_OPEN_DOMAINS": "chatfeatured.com",
+    "SIGNUP_APPROVERS": "nith@chatfeatured.com"
   },
   // Sign-in emails: at most 3 a minute to one address and 5 a minute from one IP.
   "ratelimits": [

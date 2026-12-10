@@ -925,3 +925,24 @@ export const slackPost = sqliteTable(
   },
   (t) => [primaryKey({ columns: [t.slackTeamId, t.channel, t.ts] }), index('slack_post_created').on(t.createdAt)],
 )
+
+export type SignupStatus = 'pending' | 'approved' | 'denied'
+
+/**
+ * Someone from outside the open domains (SIGNUP_OPEN_DOMAINS) who tried to sign up.
+ * They get an account only once an approver says yes from the card posted in Slack.
+ */
+export const signupRequest = sqliteTable('signup_request', {
+  id: text('id').primaryKey(),
+  /** Lower case. One request per address. */
+  email: text('email').notNull().unique(),
+  name: text('name'),
+  via: text('via'),
+  status: text('status').$type<SignupStatus>().notNull().default('pending'),
+  /** The card in Slack, so it can be rewritten once someone decides. */
+  slackChannel: text('slack_channel'),
+  slackTs: text('slack_ts'),
+  decidedBy: text('decided_by'),
+  decidedAt: integer('decided_at', { mode: 'timestamp_ms' }),
+  createdAt: ts('created_at'),
+})

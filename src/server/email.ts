@@ -214,6 +214,16 @@ export function magicLinkEmail(url: string): EmailMessage {
   })
 }
 
+export function signupApprovedEmail(url: string): EmailMessage {
+  return renderEmail({
+    subject: "You're in: your Brainspace account is approved",
+    preheader: 'Sign in with the same email address to get started.',
+    title: 'Your Brainspace account is approved',
+    blocks: [paragraph('You asked to join Brainspace and the request was approved. Sign in with this email address to get started.'), button(url, 'Sign in')],
+    reason: 'You asked to sign up for Brainspace with this email address.',
+  })
+}
+
 export function inviteEmail(opts: { url: string; workspace: string; inviter: string; role: string }): EmailMessage {
   const prompt = setupPrompt(appUrl())
   const role = opts.role === 'viewer' ? 'a read-only member' : opts.role === 'admin' ? 'an admin' : 'a member'

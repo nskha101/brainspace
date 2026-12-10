@@ -12,6 +12,13 @@ export type AppEnv = Env & {
   CONTEXT_DEV_OAUTH_CLIENT_SECRET?: string
   /** Comma-separated email domains allowed to sign in. Unset lets anyone in. */
   ALLOWED_EMAIL_DOMAINS?: string
+  /**
+   * Comma-separated email domains that sign up without asking. Anyone else waits for an
+   * approver (SIGNUP_APPROVERS, comma-separated emails of Brainspace accounts) to say yes
+   * from Slack. Unset means nobody needs approval.
+   */
+  SIGNUP_OPEN_DOMAINS?: string
+  SIGNUP_APPROVERS?: string
   /** Bot token and channel (or user ID, for a DM) for new sign-up and blocked sign-in alerts. */
   SLACK_BOT_TOKEN?: string
   SLACK_ALERT_CHANNEL?: string

@@ -131,6 +131,8 @@ To move running bots to new code at once, deploy the same version again with `np
 
 Secrets live in the Worker (`wrangler secret put`): `BETTER_AUTH_SECRET`, `ENCRYPTION_KEY`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `RESEND_API_KEY`, `SLACK_BOT_TOKEN`, `SLACK_CLIENT_ID` and `SLACK_CLIENT_SECRET` for the Slack app, and `CONTEXT_DEV_OAUTH_CLIENT_ID` and `CONTEXT_DEV_OAUTH_CLIENT_SECRET` for Sign in with Context.dev (an OAuth app from context.dev/dashboard/oauth-apps, redirect URL `<APP_URL>/api/connections/callback`).
 
+New people from outside `SIGNUP_OPEN_DOMAINS` (`wrangler.jsonc`, comma-separated) need approval before they get an account. Their first try files a row in `signup_request` and posts a card to `SLACK_ALERT_CHANNEL` with Approve and Deny. The buttons are signed links to `/api/signups/decide`, which only act for someone signed in to Brainspace whose email is in `SIGNUP_APPROVERS`. Approving emails the person to say they can sign in. People who already have an account are never asked, and an invite doesn't skip the approval. Leave `SIGNUP_OPEN_DOMAINS` unset to let anyone sign up without asking. The code is in `src/server/signups.ts`.
+
 Sign-in is limited to the email domains in `ALLOWED_EMAIL_DOMAINS` (`wrangler.jsonc`, comma-separated). Leave it empty to let anyone sign up. A blocked attempt is posted to `SLACK_ALERT_CHANNEL`, a channel ID or a user ID for a DM, using `SLACK_BOT_TOKEN` (a bot token with `chat:write`). Without the token, the alert only goes to the Worker log.
 
 ### Running your own copy

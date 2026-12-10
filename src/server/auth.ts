@@ -5,7 +5,7 @@ import { mcp } from '@better-auth/mcp'
 import { createDb, schema } from './db'
 import { getEnv, type AppEnv } from './env'
 import { magicLinkEmail, sendEmail } from './email'
-import { assertAllowedEmail, assertMagicLinkAllowed, notifySignup, signupVia } from './signups'
+import { assertAllowedEmail, assertApproved, assertMagicLinkAllowed, notifySignup, signupVia } from './signups'
 
 export const MCP_SCOPES = ['openid', 'profile', 'email', 'offline_access']
 
@@ -37,9 +37,11 @@ export function createAuth(env: AppEnv) {
         create: {
           // Magic-link sign-ups arrive without a name. Use the email's local part
           // so activity and history always show someone.
-          // The domain check here covers Google. Email links are stopped before they're sent.
+          // The domain and approval checks here cover Google. Email links are stopped before they're sent.
           before: async (u, ctx) => {
-            assertAllowedEmail(u.email, signupVia(ctx?.path) ?? 'Google', u.name)
+            const via = signupVia(ctx?.path) ?? 'Google'
+            assertAllowedEmail(u.email, via, u.name)
+            await assertApproved(u.email, via, u.name)
             if (u.name?.trim()) return { data: u }
             const local = u.email.split('@')[0] ?? 'Teammate'
             const name = local
@@ -77,7 +79,9 @@ export function createAuth(env: AppEnv) {
         expiresIn: 600,
         sendMagicLink: async ({ email, url }, ctx) => {
           assertAllowedEmail(email, 'email link')
+          // The limiter comes first, so one sender can't fill Slack with requests to approve.
           await assertMagicLinkAllowed(email, ctx?.request?.headers.get('cf-connecting-ip') ?? null)
+          await assertApproved(email, 'email link')
           const sent = await sendEmail({ to: email, ...magicLinkEmail(url) })
           if (!sent) console.log(`[magic-link] ${email}: ${url}`)
         },
