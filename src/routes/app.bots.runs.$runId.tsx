@@ -5,7 +5,7 @@ import { AlertTriangle, Brain, ChevronDown, ChevronRight, GitFork, Lock, Message
 import { botRunCancelFn, botRunGetFn } from '../lib/api'
 import { Button } from '../components/ui'
 import { RunStatus, duration } from '../components/FlowForms'
-import { botRunStart, cn, errMessage, tabTitle, timeAgo } from '../lib/utils'
+import { botRunStart, cn, compact, errMessage, tabTitle, timeAgo, usd } from '../lib/utils'
 
 export const Route = createFileRoute('/app/bots/runs/$runId')({
   loader: ({ params }) => botRunGetFn({ data: { id: params.runId } }),
@@ -206,7 +206,18 @@ function RunPage() {
           </span>
         )}
         {r.model && <code className="text-[12px]">{r.model}</code>}
-        {r.tokens > 0 && <span>{r.tokens.toLocaleString()} tokens</span>}
+        {r.cost !== null && (
+          <span className="text-ink-2" title="Worked out from this run's tokens at Vercel AI Gateway's list price for the model. An estimate of the bill.">
+            {usd(r.cost)}
+          </span>
+        )}
+        {r.tokens > 0 && (
+          <span>
+            {r.tokens.toLocaleString()} tokens
+            {r.inputTokens > 0 &&
+              ` (${compact(r.inputTokens)} in${r.cachedTokens > 0 ? `, ${Math.round((r.cachedTokens / r.inputTokens) * 100)}% from cache` : ''} · ${compact(r.outputTokens)} out)`}
+          </span>
+        )}
       </p>
 
       {r.private && (

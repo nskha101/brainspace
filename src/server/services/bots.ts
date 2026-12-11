@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, or, sql } from 'drizzle-orm'
+import { and, desc, eq, gte, inArray, or, sql } from 'drizzle-orm'
 import type { Actor } from '../actor'
 import { TEAM, requireRole } from '../actor'
 import type { BrainBot } from '../bots/agent'
@@ -530,6 +530,11 @@ function runInfo(actor: Actor, r: BotRunRow, people: Map<string, string>) {
     tokens: r.tokens,
     /** Of those, input the provider read from its prompt cache, at a fraction of the price. */
     cachedTokens: r.cachedTokens,
+    /** Sent to the model and written back by it. Both zero on runs from before they were counted. */
+    inputTokens: r.inputTokens,
+    outputTokens: r.outputTokens,
+    /** US dollars at AI Gateway's list price for the model. Null when the run couldn't be priced. */
+    cost: r.cost,
     createdAt: r.createdAt.getTime(),
     startedAt: r.startedAt?.getTime() ?? null,
     finishedAt: r.finishedAt?.getTime() ?? null,
@@ -614,6 +619,8 @@ export async function getBot(actor: Actor, ref: string) {
     busy: !hasRoom(b, 'manual', runs.filter((r) => r.status === 'queued' || r.status === 'running')),
     canManage: (b.ownerId === actor.userId || general || actor.role === 'admin') && actor.role !== 'viewer',
     runs: runs.map((r) => runInfo(actor, r, people)),
+    /** What its runs cost over the last 30 days. */
+    spend: await botSpend(actor, { bot: b.id }).then(({ bots: _bots, ...s }) => s),
   }
 }
 
@@ -629,6 +636,79 @@ export async function listRuns(actor: Actor, opts: { bot?: string; status?: BotR
   const people = await names(rows.map((r) => r.startedBy ?? ''))
   const byId = new Map(bots.map((b) => [b.id, b.name]))
   return rows.map((r) => ({ bot: byId.get(r.botId) ?? '', botId: r.botId, ...runInfo(actor, r, people) }))
+}
+
+const DAY_MS = 86_400_000
+
+/**
+ * What the bots the actor can see spent on model turns over the last `days` days: in all, by
+ * bot, by model and by day (UTC). Costs are AI Gateway's list price for the model at the time
+ * of each turn. Runs that couldn't be priced count in `unpricedRuns` and add nothing to cost.
+ */
+export async function botSpend(actor: Actor, opts: { bot?: string; days?: number } = {}) {
+  const days = Math.min(Math.max(Math.round(opts.days ?? 30), 1), 90)
+  const bots = opts.bot ? [await findBot(actor, opts.bot)] : await visibleBots(actor)
+  // Whole UTC days, today included.
+  const today = Math.floor(Date.now() / DAY_MS) * DAY_MS
+  const since = today - (days - 1) * DAY_MS
+  const day = sql<string>`date(${botRun.createdAt} / 1000, 'unixepoch')`
+  const rows = bots.length
+    ? await getDb()
+        .select({
+          botId: botRun.botId,
+          model: botRun.model,
+          day,
+          runs: sql<number>`count(*)`,
+          unpriced: sql<number>`sum(case when ${botRun.cost} is null and ${botRun.tokens} > 0 then 1 else 0 end)`,
+          cost: sql<number>`coalesce(sum(${botRun.cost}), 0)`,
+          tokens: sql<number>`sum(${botRun.tokens})`,
+          inputTokens: sql<number>`sum(${botRun.inputTokens})`,
+          outputTokens: sql<number>`sum(${botRun.outputTokens})`,
+          // Only where the input was counted too, so the cached share of input never mixes in older runs.
+          cachedTokens: sql<number>`sum(case when ${botRun.inputTokens} > 0 then ${botRun.cachedTokens} else 0 end)`,
+        })
+        .from(botRun)
+        .where(and(eq(botRun.workspaceId, actor.workspaceId), inArray(botRun.botId, bots.map((b) => b.id)), gte(botRun.createdAt, new Date(since))))
+        .groupBy(botRun.botId, botRun.model, day)
+    : []
+  type Sum = { runs: number; unpricedRuns: number; cost: number; tokens: number; inputTokens: number; outputTokens: number; cachedTokens: number }
+  const zero = (): Sum => ({ runs: 0, unpricedRuns: 0, cost: 0, tokens: 0, inputTokens: 0, outputTokens: 0, cachedTokens: 0 })
+  const add = (to: Sum, r: (typeof rows)[number]) => {
+    to.runs += r.runs
+    to.unpricedRuns += r.unpriced
+    to.cost += r.cost
+    to.tokens += r.tokens
+    to.inputTokens += r.inputTokens
+    to.outputTokens += r.outputTokens
+    to.cachedTokens += r.cachedTokens
+  }
+  const total = zero()
+  const byBot = new Map<string, Sum>()
+  const byModel = new Map<string, Sum>()
+  const byDay = new Map<string, Sum>()
+  for (let t = since; t <= today; t += DAY_MS) byDay.set(new Date(t).toISOString().slice(0, 10), zero())
+  const into = (m: Map<string, Sum>, key: string, r: (typeof rows)[number]) => {
+    let s = m.get(key)
+    if (!s) m.set(key, (s = zero()))
+    add(s, r)
+  }
+  for (const r of rows) {
+    add(total, r)
+    into(byBot, r.botId, r)
+    // A run that never reached a model turn has no model.
+    if (r.model) into(byModel, r.model, r)
+    into(byDay, r.day, r)
+  }
+  const byCost = <T extends Sum>(list: T[]) => list.sort((a, b) => b.cost - a.cost || b.tokens - a.tokens)
+  return {
+    days,
+    since,
+    currency: 'USD' as const,
+    ...total,
+    bots: byCost(bots.filter((b) => byBot.has(b.id)).map((b) => ({ id: b.id, name: b.name, icon: b.icon, kind: b.kind, ...byBot.get(b.id)! }))),
+    models: byCost([...byModel].map(([model, s]) => ({ model, ...s }))),
+    byDay: [...byDay].sort(([a], [b]) => a.localeCompare(b)).map(([date, s]) => ({ date, ...s })),
+  }
 }
 
 async function requireRun(actor: Actor, runId: string) {
@@ -960,13 +1040,21 @@ export async function addEvent(
   notify(b, 'bot_run_event')
 }
 
-export async function addUsage(runId: string, tokens: number, cachedTokens = 0) {
+export async function addUsage(runId: string, turn: { tokens: number; cachedTokens: number; inputTokens: number; outputTokens: number; cost: number | null }) {
   // The count is bookkeeping, like a step: a run (or one of its subagents) shouldn't die over a missed one.
   try {
     await patiently('run usage', () =>
       getDb()
         .update(botRun)
-        .set({ steps: sql`${botRun.steps} + 1`, tokens: sql`${botRun.tokens} + ${tokens}`, cachedTokens: sql`${botRun.cachedTokens} + ${cachedTokens}` })
+        .set({
+          steps: sql`${botRun.steps} + 1`,
+          tokens: sql`${botRun.tokens} + ${turn.tokens}`,
+          cachedTokens: sql`${botRun.cachedTokens} + ${turn.cachedTokens}`,
+          inputTokens: sql`${botRun.inputTokens} + ${turn.inputTokens}`,
+          outputTokens: sql`${botRun.outputTokens} + ${turn.outputTokens}`,
+          // A turn that couldn't be priced leaves the cost as it was, so a run with none stays null.
+          ...(turn.cost === null ? {} : { cost: sql`coalesce(${botRun.cost}, 0) + ${turn.cost}` }),
+        })
         .where(eq(botRun.id, runId)),
     )
   } catch (err) {

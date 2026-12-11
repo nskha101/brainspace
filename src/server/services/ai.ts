@@ -7,6 +7,7 @@ import { getEnv } from '../env'
 import { AppError, invalid } from '../errors'
 import { DEFAULT_MODEL } from '../flows/manifest'
 import { logActivity } from './activity'
+import { turnCost, type ModelPricing } from './ai-cost'
 
 const GATEWAY = 'https://ai-gateway.vercel.sh/v1'
 
@@ -55,20 +56,36 @@ async function checkKey(key: string) {
   }
 }
 
-let modelCache: { at: number; ids: { id: string; name: string; type?: string }[] } | undefined
+type GatewayModel = { id: string; name?: string; type?: string; tags?: string[]; modalities?: { input?: string[] }; pricing?: ModelPricing }
+
+let catalog: { at: number; models: Map<string, GatewayModel> } | undefined
+let catalogAsked = 0
+
+/** What the gateway says about each model it offers, kept for an hour. When it can't be asked, the last answer stands. */
+async function gatewayModels(): Promise<Map<string, GatewayModel>> {
+  if (catalog && Date.now() - catalog.at < 3600_000) return catalog.models
+  // Every bot turn asks. While the list is down, ask once a minute, not once a turn.
+  if (Date.now() - catalogAsked < 60_000) return catalog?.models ?? new Map()
+  catalogAsked = Date.now()
+  const res = await fetch(`${GATEWAY}/models`, { signal: AbortSignal.timeout(10_000) }).catch(() => null)
+  if (res?.ok) {
+    const data = (await res.json().catch(() => null)) as { data?: GatewayModel[] } | null
+    if (Array.isArray(data?.data)) catalog = { at: Date.now(), models: new Map(data.data.map((m) => [m.id, m])) }
+  }
+  return catalog?.models ?? new Map()
+}
 
 /** Models the gateway offers, for the settings picker. */
 export async function listModels() {
-  if (modelCache && Date.now() - modelCache.at < 3600_000) return modelCache.ids
-  const res = await fetch(`${GATEWAY}/models`)
-  if (!res.ok) return modelCache?.ids ?? []
-  const data = (await res.json()) as { data: { id: string; name?: string; type?: string }[] }
-  const ids = data.data
+  return [...(await gatewayModels()).values()]
     .filter((m) => !m.type || m.type === 'language')
     .filter((m) => !/-batch$|embedding|image|tts|transcribe|live/.test(m.id))
     .map((m) => ({ id: m.id, name: m.name ?? m.id, type: m.type }))
-  modelCache = { at: Date.now(), ids }
-  return ids
+}
+
+/** The gateway's list price for a model, or null when it lists none. */
+export async function modelPricing(model: string): Promise<ModelPricing | null> {
+  return (await gatewayModels()).get(model)?.pricing ?? null
 }
 
 type Message = { role: 'system' | 'user' | 'assistant'; content: string }
@@ -288,24 +305,35 @@ export type ToolMessage =
 export type ContentPart = { type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } }
 export type ToolImage = { mimeType: string; data: string; /** What to call it when telling the model which picture is which. */ name?: string }
 
-let visionCache: { at: number; ids: Set<string> } | undefined
-
 /** Whether a model can be shown pictures, going by the gateway's model list. Unknown models count as no. */
 export async function modelSeesImages(model: string) {
-  if (!visionCache || Date.now() - visionCache.at > 3600_000) {
-    const res = await fetch(`${GATEWAY}/models`).catch(() => null)
-    if (res?.ok) {
-      const data = (await res.json()) as { data: { id: string; tags?: string[]; modalities?: { input?: string[] } }[] }
-      visionCache = { at: Date.now(), ids: new Set(data.data.filter((m) => m.modalities?.input?.includes('image') || m.tags?.includes('vision')).map((m) => m.id)) }
-    }
-  }
-  return visionCache?.ids.has(model) ?? false
+  const m = (await gatewayModels()).get(model)
+  return !!m && (!!m.modalities?.input?.includes('image') || !!m.tags?.includes('vision'))
 }
 
 export type ToolSpec = { name: string; description: string; parameters: Record<string, unknown> }
 
-type ToolTurn = { text: string; reasoning: string; calls: ToolCall[]; tokens: number; cachedTokens: number }
-type ToolUsage = { total_tokens?: number; prompt_tokens_details?: { cached_tokens?: number } }
+type ToolTurn = {
+  text: string
+  reasoning: string
+  calls: ToolCall[]
+  tokens: number
+  /** Everything sent to the model this turn, cached or not. */
+  inputTokens: number
+  /** Everything it wrote back, reasoning included. */
+  outputTokens: number
+  cachedTokens: number
+  /** Of the input, what the provider wrote to its prompt cache, which some charge more for. */
+  cacheWriteTokens: number
+}
+type ToolUsage = {
+  total_tokens?: number
+  prompt_tokens?: number
+  completion_tokens?: number
+  // Cache writes have no place in OpenAI's usage, so where a provider's count lands isn't settled.
+  cache_creation_input_tokens?: number
+  prompt_tokens_details?: { cached_tokens?: number; cache_creation_input_tokens?: number; cache_write_tokens?: number }
+}
 type ReasoningDetail = { type?: string; text?: string; summary?: string; index?: number }
 type ToolAnswer = {
   content?: string | null
@@ -340,8 +368,11 @@ const toolTurn = (m: { text: string; reasoning: string; details: string; calls: 
   text: m.text,
   reasoning: (m.reasoning.trim() ? m.reasoning : m.details).trim(),
   calls: m.calls.filter((c) => c.name).map((c, i) => ({ id: c.id || `call_${i}`, name: c.name, arguments: c.arguments || '{}' })),
-  tokens: m.usage?.total_tokens ?? 0,
+  tokens: m.usage?.total_tokens ?? (m.usage?.prompt_tokens ?? 0) + (m.usage?.completion_tokens ?? 0),
+  inputTokens: m.usage?.prompt_tokens ?? 0,
+  outputTokens: m.usage?.completion_tokens ?? 0,
   cachedTokens: m.usage?.prompt_tokens_details?.cached_tokens ?? 0,
+  cacheWriteTokens: m.usage?.prompt_tokens_details?.cache_creation_input_tokens ?? m.usage?.prompt_tokens_details?.cache_write_tokens ?? m.usage?.cache_creation_input_tokens ?? 0,
 })
 
 /**
@@ -454,7 +485,7 @@ async function sendToolTurn(key: string, model: string, body: string): Promise<T
 export async function chatTools(
   workspaceId: string,
   opts: { model?: string | null; messages: ToolMessage[]; tools: ToolSpec[]; maxTokens?: number },
-): Promise<ToolTurn & { model: string }> {
+): Promise<ToolTurn & { model: string; /** US dollars at the gateway's list price for the model. Null when it lists none. */ cost: number | null }> {
   const s = await aiSettings(workspaceId)
   if (!s.key) {
     throw new AppError('invalid', 'AI is not set up for this workspace.', {
@@ -476,13 +507,14 @@ export async function chatTools(
     // Google, OpenAI and DeepSeek cache by themselves.
     providerOptions: { gateway: { caching: 'auto' } },
   })
+  const priced = async (turn: ToolTurn) => ({ ...turn, model, cost: turn.inputTokens || turn.outputTokens ? turnCost(await modelPricing(model).catch(() => null), turn) : null })
   try {
-    return { ...(await sendToolTurn(s.key, model, body)), model }
+    return await priced(await sendToolTurn(s.key, model, body))
   } catch (err) {
     if (!(err instanceof Error) || !sendAgain.has(err)) throw err
     // A turn only asks: nothing has run yet, so sending it again repeats nothing.
     console.warn('[ai] sending the turn again', model, err.message)
     await new Promise((r) => setTimeout(r, TURN_RETRY_MS))
-    return { ...(await sendToolTurn(s.key, model, body)), model }
+    return await priced(await sendToolTurn(s.key, model, body))
   }
 }

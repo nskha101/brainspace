@@ -1,6 +1,6 @@
 import { Link, createFileRoute } from '@tanstack/react-router'
 import { useState } from 'react'
-import { AtSign, BotMessageSquare, CalendarClock, Lock, Plus, Sparkles, Workflow } from 'lucide-react'
+import { AtSign, BotMessageSquare, CalendarClock, CircleDollarSign, Lock, Plus, Sparkles, Workflow } from 'lucide-react'
 import { botsFn } from '../lib/api'
 import { Badge, Button, CopyField, ItemIcon, PageHeader } from '../components/ui'
 import { RunStatus, when } from '../components/FlowForms'
@@ -39,11 +39,18 @@ function BotsPage() {
         title="Bots"
         description="Agents that work on their own schedule. Each has instructions, a model, tools and the part of the brain it may touch, and everything it changes shows up in Activity."
         actions={
-          canWrite && (
-            <Button variant="primary" onClick={() => setOpen(true)}>
-              <Plus className="size-4" /> New bot
-            </Button>
-          )
+          <>
+            {bots.length > 0 && (
+              <Link to="/app/bots/spend" className="inline-flex h-9 items-center gap-1.5 rounded-md border border-line-2 bg-sheet px-3.5 text-sm font-medium hover:bg-wash">
+                <CircleDollarSign className="size-4" /> Spend
+              </Link>
+            )}
+            {canWrite && (
+              <Button variant="primary" onClick={() => setOpen(true)}>
+                <Plus className="size-4" /> New bot
+              </Button>
+            )}
+          </>
         }
       />
 

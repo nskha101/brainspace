@@ -10,7 +10,7 @@ import { ShareButton, namesList } from '../components/Share'
 import { SaveTemplateDialog } from '../components/TemplateForms'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../components/table'
 import { ConnLogo } from '../components/AddConnection'
-import { botRunStart, cn, errMessage, spaceHref, tabTitle, timeAgo } from '../lib/utils'
+import { botRunStart, cn, compact, errMessage, spaceHref, tabTitle, timeAgo, usd } from '../lib/utils'
 
 export const Route = createFileRoute('/app/bots/$botId')({
   loader: ({ params }) => botFn({ data: { id: params.botId } }),
@@ -805,7 +805,23 @@ function BotPage() {
       </div>
 
       <section className="mt-8">
-        <h2 className="mb-3 text-sm font-semibold">Runs</h2>
+        <div className="mb-3 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+          <h2 className="text-sm font-semibold">Runs</h2>
+          {b.spend.runs > 0 && (
+            <p className="text-[12.5px] text-ink-3">
+              Last {b.spend.days} days: {b.spend.runs.toLocaleString()} {b.spend.runs === 1 ? 'run' : 'runs'}
+              {b.spend.runs > b.spend.unpricedRuns && (
+                <>
+                  , <span className="text-ink-2">{usd(b.spend.cost)}</span> at AI Gateway list prices, {usd(b.spend.cost / (b.spend.runs - b.spend.unpricedRuns))} a run
+                </>
+              )}
+              {' · '}
+              <Link to="/app/bots/spend" className="underline hover:text-ink">
+                All bots
+              </Link>
+            </p>
+          )}
+        </div>
         {b.runs.length === 0 ? (
           <p className="rounded-lg border border-dashed border-line-2 px-4 py-3 text-[13px] text-ink-3">
             {general ? 'Nobody has asked it anything yet. Ask it here, or mention it in Slack.' : `It hasn't run yet.${b.nextRunAt ? ` The first scheduled run is ${when(b.nextRunAt)}.` : ''} Run it now to see what it does.`}
@@ -819,6 +835,7 @@ function BotPage() {
                   <TableHead>What it did</TableHead>
                   <TableHead>Started</TableHead>
                   <TableHead>Took</TableHead>
+                  <TableHead className="text-right">Cost</TableHead>
                   <TableHead />
                 </TableRow>
               </TableHeader>
@@ -844,6 +861,9 @@ function BotPage() {
                       {timeAgo(r.createdAt)} · {botRunStart(r)}
                     </TableCell>
                     <TableCell className="text-[12.5px] whitespace-nowrap text-ink-3">{r.startedAt ? duration(r.startedAt, r.finishedAt) : ''}</TableCell>
+                    <TableCell className="text-right text-[12.5px] whitespace-nowrap tabular-nums" title={r.tokens > 0 ? `${r.tokens.toLocaleString()} tokens` : undefined}>
+                      {r.cost !== null ? <span className="text-ink-2">{usd(r.cost)}</span> : r.tokens > 0 ? <span className="text-ink-3">{compact(r.tokens)} tokens</span> : ''}
+                    </TableCell>
                     <TableCell>{r.canOpen && <ChevronRight className="size-3.5 text-ink-3" />}</TableCell>
                   </TableRow>
                 ))}

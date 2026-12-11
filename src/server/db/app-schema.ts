@@ -3,6 +3,7 @@ import {
   index,
   integer,
   primaryKey,
+  real,
   sqliteTable,
   text,
   uniqueIndex,
@@ -833,6 +834,15 @@ export const botRun = sqliteTable(
     tokens: integer('tokens').notNull().default(0),
     /** Of `tokens`, the input the provider read from its prompt cache. */
     cachedTokens: integer('cached_tokens').notNull().default(0),
+    /** Of `tokens`, everything sent to the model, cached or not. Zero on runs from before this was counted. */
+    inputTokens: integer('input_tokens').notNull().default(0),
+    /** Of `tokens`, what the model wrote back, reasoning included. */
+    outputTokens: integer('output_tokens').notNull().default(0),
+    /**
+     * What the run's model turns cost in US dollars, at AI Gateway's list price for the model when
+     * each turn ran. Null when no turn could be priced: an older run, or a model the gateway lists no price for.
+     */
+    cost: real('cost'),
     startedAt: integer('started_at', { mode: 'timestamp_ms' }),
     finishedAt: integer('finished_at', { mode: 'timestamp_ms' }),
     createdAt: ts('created_at'),

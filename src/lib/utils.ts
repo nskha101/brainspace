@@ -113,3 +113,19 @@ export function suggestWorkspaceName(email: string) {
   if (!domain || ['gmail', 'googlemail', 'outlook', 'hotmail', 'live', 'icloud', 'yahoo', 'proton', 'protonmail', 'aol', 'me'].includes(domain)) return ''
   return domain[0]!.toUpperCase() + domain.slice(1)
 }
+
+/** A cost in US dollars. Bot runs often cost a fraction of a cent, so small amounts keep more places. */
+export function usd(n: number) {
+  if (n === 0) return '$0'
+  if (n < 0.0001) return 'under $0.0001'
+  if (n < 0.01) return '$' + n.toFixed(4)
+  if (n < 1) return '$' + n.toFixed(3)
+  return '$' + n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+}
+
+/** A token count short enough for a table: 12,340 is 12k. */
+export function compact(n: number) {
+  if (n < 1000) return String(n)
+  if (n < 1_000_000) return (n / 1000).toFixed(n < 10_000 ? 1 : 0) + 'k'
+  return (n / 1_000_000).toFixed(n < 10_000_000 ? 2 : 1) + 'M'
+}

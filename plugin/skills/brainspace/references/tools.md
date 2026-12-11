@@ -1083,6 +1083,17 @@ Who: everyone, read-only.
 | --- | --- | --- | --- |
 | `runId` | string | yes |  |
 
+### `bot_spend`
+
+What bots spent on their model over the last days (30 by default, 90 at most): the total, then by bot, by model and by day (UTC), with runs and input, output and cached tokens for each (cachedTokens is the part of inputTokens read from the prompt cache; tokens is everything, and also counts older runs whose input and output were not split). cost is US dollars at Vercel AI Gateway's list price for the model when each turn ran, so it is an estimate of the bill, not the bill. unpricedRuns counts runs that used tokens but have no cost: ones from before costs were recorded, or on a model the gateway lists no price for. Pass bot for one bot. Each run's own cost is on bot_runs and bot_run_get.
+
+Who: everyone, read-only.
+
+| Argument | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `bot` | string |  | Bot name (e.g. "Monday competitor digest") or id. |
+| `days` | integer |  |  |
+
 ### `bot_run_cancel`
 
 Stop a run that is queued or running. Changes it already made stay; undo them with restore_version if needed.

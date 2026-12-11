@@ -145,6 +145,7 @@ What to know when you write the instructions:
 - `bot_run` starts a run now. The owner can pass `prompt` for a one-off request on top of the instructions.
 - To try a webhook bot, POST a sample event to its URL (or use `bot_run` with a `prompt` describing one) and read the run.
 - To try a bot that watches a Slack channel, use `bot_run` with a `prompt` holding a sample message and its `ts`, and tell it not to post. Only a real message in the channel tests the watch itself.
+- `bot_spend` says what bots cost over the last days, by bot, model and day. Each run also carries its own `cost`, in US dollars at AI Gateway's list price for the model. It's an estimate of the bill, and null on runs that couldn't be priced.
 - `bot_runs` lists runs with each one's summary. `bot_run_get` shows a run step by step: what the bot said, every tool call with its result, and its subagents.
 - `bot_run_cancel` stops a run. What it already changed stays; `history` and `restore_version` undo a doc change.
 - `bot_update({ bot, enabled: false })` pauses a bot and `enabled: true` resumes it. `bot_delete` removes it with its memory and run history; ask the user first.

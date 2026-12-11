@@ -33,6 +33,7 @@ import { Route as InviteTokenRouteImport } from './routes/invite.$token'
 import { Route as UTokenRouteImport } from './routes/u.$token'
 import { Route as AppBotsIndexRouteImport } from './routes/app.bots.index'
 import { Route as AppBotsBotIdRouteImport } from './routes/app.bots.$botId'
+import { Route as AppBotsSpendRouteImport } from './routes/app.bots.spend'
 import { Route as AppDriveSplatRouteImport } from './routes/app.drive.$'
 import { Route as AppFlowsIndexRouteImport } from './routes/app.flows.index'
 import { Route as AppFlowsFlowIdRouteImport } from './routes/app.flows.$flowId'
@@ -161,6 +162,11 @@ const AppBotsBotIdRoute = AppBotsBotIdRouteImport.update({
   path: '/bots/$botId',
   getParentRoute: () => AppRoute,
 } as any)
+const AppBotsSpendRoute = AppBotsSpendRouteImport.update({
+  id: '/bots/spend',
+  path: '/bots/spend',
+  getParentRoute: () => AppRoute,
+} as any)
 const AppDriveSplatRoute = AppDriveSplatRouteImport.update({
   id: '/drive/$',
   path: '/drive/$',
@@ -221,6 +227,7 @@ export interface FileRoutesByFullPath {
   '/u/$token': typeof UTokenRoute
   '/app/': typeof AppIndexRoute
   '/app/bots/$botId': typeof AppBotsBotIdRoute
+  '/app/bots/spend': typeof AppBotsSpendRoute
   '/app/drive/$': typeof AppDriveSplatRoute
   '/app/flows/$flowId': typeof AppFlowsFlowIdRoute
   '/app/space/$': typeof AppSpaceSplatRoute
@@ -253,6 +260,7 @@ export interface FileRoutesByTo {
   '/u/$token': typeof UTokenRoute
   '/app': typeof AppIndexRoute
   '/app/bots/$botId': typeof AppBotsBotIdRoute
+  '/app/bots/spend': typeof AppBotsSpendRoute
   '/app/drive/$': typeof AppDriveSplatRoute
   '/app/flows/$flowId': typeof AppFlowsFlowIdRoute
   '/app/space/$': typeof AppSpaceSplatRoute
@@ -287,6 +295,7 @@ export interface FileRoutesById {
   '/u/$token': typeof UTokenRoute
   '/app/': typeof AppIndexRoute
   '/app/bots/$botId': typeof AppBotsBotIdRoute
+  '/app/bots/spend': typeof AppBotsSpendRoute
   '/app/drive/$': typeof AppDriveSplatRoute
   '/app/flows/$flowId': typeof AppFlowsFlowIdRoute
   '/app/space/$': typeof AppSpaceSplatRoute
@@ -322,6 +331,7 @@ export interface FileRouteTypes {
     | '/u/$token'
     | '/app/'
     | '/app/bots/$botId'
+    | '/app/bots/spend'
     | '/app/drive/$'
     | '/app/flows/$flowId'
     | '/app/space/$'
@@ -354,6 +364,7 @@ export interface FileRouteTypes {
     | '/u/$token'
     | '/app'
     | '/app/bots/$botId'
+    | '/app/bots/spend'
     | '/app/drive/$'
     | '/app/flows/$flowId'
     | '/app/space/$'
@@ -387,6 +398,7 @@ export interface FileRouteTypes {
     | '/u/$token'
     | '/app/'
     | '/app/bots/$botId'
+    | '/app/bots/spend'
     | '/app/drive/$'
     | '/app/flows/$flowId'
     | '/app/space/$'
@@ -581,6 +593,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppBotsBotIdRouteImport
       parentRoute: typeof AppRoute
     }
+    '/app/bots/spend': {
+      id: '/app/bots/spend'
+      path: '/bots/spend'
+      fullPath: '/app/bots/spend'
+      preLoaderRoute: typeof AppBotsSpendRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/app/drive/$': {
       id: '/app/drive/$'
       path: '/drive/$'
@@ -646,6 +665,7 @@ interface AppRouteChildren {
   AppTrashRoute: typeof AppTrashRoute
   AppIndexRoute: typeof AppIndexRoute
   AppBotsBotIdRoute: typeof AppBotsBotIdRoute
+  AppBotsSpendRoute: typeof AppBotsSpendRoute
   AppDriveSplatRoute: typeof AppDriveSplatRoute
   AppFlowsFlowIdRoute: typeof AppFlowsFlowIdRoute
   AppSpaceSplatRoute: typeof AppSpaceSplatRoute
@@ -669,6 +689,7 @@ const AppRouteChildren: AppRouteChildren = {
   AppTrashRoute: AppTrashRoute,
   AppIndexRoute: AppIndexRoute,
   AppBotsBotIdRoute: AppBotsBotIdRoute,
+  AppBotsSpendRoute: AppBotsSpendRoute,
   AppDriveSplatRoute: AppDriveSplatRoute,
   AppFlowsFlowIdRoute: AppFlowsFlowIdRoute,
   AppSpaceSplatRoute: AppSpaceSplatRoute,
@@ -697,3 +718,13 @@ const rootRouteChildren: RootRouteChildren = {
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)
   ._addFileTypes<FileRouteTypes>()
+
+import type { getRouter } from './router.tsx'
+import type { startInstance } from './start.ts'
+declare module '@tanstack/react-start' {
+  interface Register {
+    ssr: true
+    router: Awaited<ReturnType<typeof getRouter>>
+    config: Awaited<ReturnType<typeof startInstance.getOptions>>
+  }
+}
