@@ -153,7 +153,7 @@ When a run goes wrong, read it with `bot_run_get` before changing anything. Most
 
 - "AI is not set up": an admin needs to add a Vercel AI Gateway key (`workspace_ai`, or Settings → AI).
 - A tool error saying the bot isn't allowed somewhere: widen `paths` or `connections`, or fix the instructions so it stays inside them.
-- The run ended with "out of time": the job is too big for one run. Narrow it, split it across subagents, or move the fixed part into a flow.
+- The run ended with "out of time": a run gets about 20 minutes of work or 60 model turns, and a subagent about 10 minutes. A few minutes before the end the bot is told to save what it has and note where it stopped, so the next run can carry on. For a job that takes several runs, say in the instructions where it keeps its progress (a notes doc it reads first and appends to as it goes). If one run should be enough, narrow the job, split it across subagents, or move the fixed part into a flow.
 - A bot pauses by itself when its owner leaves the workspace or becomes read-only. `pausedReason` says why.
 
 ## Templates

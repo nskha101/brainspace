@@ -26,7 +26,7 @@ import {
 import { describeCron } from '../services/flows'
 import type { SlackAsk, SlackWatched } from '../services/slack-bots'
 import { appLink } from '../env'
-import { errorText, runLoop, type LoopCheckpoint, type OwnTools } from './loop'
+import { BUDGET_MS, SUBAGENT_BUDGET_MS, errorText, runLoop, type LoopCheckpoint, type OwnTools } from './loop'
 import { stepLabel, type Step } from './progress'
 import { SHELL_TOOL_NAMES, stopSandbox } from './shell'
 import { currentRole, ownerCanUseSlack, postInThread, refusal, showProgress, slackPictures, working } from '../services/slack-bots'
@@ -198,6 +198,7 @@ const RULES = `How to work:
 - If a team skill fits the job (skills_list), load it with skill_get and follow it.
 - A tool error tells you what to do next. If something is outside your access, leave it and say so.
 - If there is nothing to do this time, change nothing.
+- A run gets about ${BUDGET_MS / 60_000} minutes of work. Save what you find as you go, in the docs and databases it belongs in: when time runs out, your next run sees only what was saved and your memory.
 - When you are done, reply in plain text with what you did and what you changed, in a few lines. That reply is the run's record.`
 
 /** What the workspace's own bot is told about itself: who it is acting as this time, and what it can build. */
@@ -253,7 +254,10 @@ function subagentPrompt(b: BotRow, owner: string) {
     `You are a subagent of "${b.name}", a bot in a Brainspace workspace. You act as ${owner}, with only the access the bot was given.`,
     `It is ${now(b.timezone)} (${b.timezone}).`,
     `What the bot is for:\n${b.instructions}`,
-    RULES.replace("That reply is the run's record.", 'That reply goes back to the bot that gave you this task: include everything it needs, since it sees nothing else you did.'),
+    RULES.replace("That reply is the run's record.", 'That reply goes back to the bot that gave you this task: include everything it needs, since it sees nothing else you did.').replace(
+      /- A run gets about .*\n/,
+      `- You get about ${SUBAGENT_BUDGET_MS / 60_000} minutes for this task. If it is too big for that, do the most useful part and say what is left.\n`,
+    ),
     ...shellNote(b).map((n) => `${n} The sandbox is shared with the bot and its other subagents, so work in a folder of your own under /workspace.`),
   ].join('\n\n')
 }

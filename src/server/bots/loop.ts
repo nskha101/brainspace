@@ -9,10 +9,28 @@ import { callTool, toolSpecs } from './tools'
 
 /** One model turn plus the tool calls it asks for, repeated until the model answers in plain text. */
 
-const MAX_TURNS = 40
+const MAX_TURNS = 60
 const MAX_SUBAGENT_TURNS = 20
-/** Stop taking new turns after this long. A run has to fit inside one agent wake-up. */
-const BUDGET_MS = 11 * 60_000
+/**
+ * Stop taking new turns after this long. The run's fiber keeps the agent awake, and a restart
+ * picks the run up from its checkpoint, so this is a cap on spend, not on what the platform allows.
+ */
+export const BUDGET_MS = 20 * 60_000
+/** A subagent is one step of its bot's run, so it gets less. */
+export const SUBAGENT_BUDGET_MS = 10 * 60_000
+/**
+ * This long before the budget ends, or this many turns before the last, the bot is told to save
+ * its work. The final turn has no tools, so whatever isn't written down by then is lost.
+ */
+const WRAP_UP_MS = 4 * 60_000
+const WRAP_UP_TURNS = 5
+
+/** Where a run is against its limits: working, told to save and finish, or on its last turn. */
+export function runPhase(turn: number, turns: number, elapsed: number, budget: number): 'work' | 'wrap-up' | 'last' {
+  if (turn >= turns - 1 || elapsed > budget) return 'last'
+  if (turn >= turns - 1 - WRAP_UP_TURNS || elapsed > budget - WRAP_UP_MS) return 'wrap-up'
+  return 'work'
+}
 
 /** Pictures cost tokens on every later turn, so a run only gets to look at a few. */
 const MAX_IMAGES = 6
@@ -33,6 +51,8 @@ export type LoopCheckpoint = {
   elapsed: number
   seen: number
   pending: { id: string; name: string }[]
+  /** Set once the bot has been told to save its work and finish, so a picked-up run isn't told twice. */
+  warned?: boolean
 }
 
 /** A checkpoint has to fit in one row of the agent's SQLite. Past this, older tool results are cut. */
@@ -128,10 +148,12 @@ export async function runLoop(opts: {
   // The time budget counts only time spent working, so a restart doesn't eat into it.
   const started = Date.now() - (resume?.elapsed ?? 0)
   const turns = opts.subagent ? MAX_SUBAGENT_TURNS : MAX_TURNS
+  const budget = opts.subagent ? SUBAGENT_BUDGET_MS : BUDGET_MS
+  let warned = resume?.warned ?? false
   const agent = opts.subagent ?? null
   const save = (turn: number, pending: { id: string; name: string }[]) => {
     try {
-      opts.checkpoint?.(compactCheckpoint({ messages, turn, elapsed: Date.now() - started, seen, pending: pending.map((c) => ({ id: c.id, name: c.name })) }))
+      opts.checkpoint?.(compactCheckpoint({ messages, turn, elapsed: Date.now() - started, seen, pending: pending.map((c) => ({ id: c.id, name: c.name })), warned }))
     } catch (err) {
       console.warn('[bots] checkpoint not saved', runId, (err as Error).message)
     }
@@ -144,8 +166,19 @@ export async function runLoop(opts: {
       return 'running' as const
     })
     if (status !== 'running') throw new AppError('conflict', 'The run was cancelled.')
-    const last = turn === turns - 1 || Date.now() - started > BUDGET_MS
+    const phase = runPhase(turn, turns, Date.now() - started, budget)
+    const last = phase === 'last'
     for (const added of (await opts.more?.()) ?? []) messages.push(await said(added))
+    if (phase === 'wrap-up' && !warned) {
+      warned = true
+      const left = Math.max(1, Math.round((budget - (Date.now() - started)) / 60_000))
+      messages.push({
+        role: 'user',
+        content: opts.subagent
+          ? `This task has about ${Math.min(left, WRAP_UP_MS / 60_000)} minutes or ${turns - 1 - turn} turns left, whichever comes first. Stop starting new work and reply with everything you found: the bot that gave you this task sees nothing else.`
+          : `This run has about ${Math.min(left, WRAP_UP_MS / 60_000)} minutes or ${turns - 1 - turn} turns left, whichever comes first, and your last turn has no tools. Stop starting new work. Save what you have now: write your findings where they belong (docs, databases), and note where you stopped and what is next, in a doc or with remember, so your next run can pick it up. Your next run sees only what you saved. Then reply with what you finished and what is left.`,
+      })
+    }
     save(turn - 1, [])
     if (last) messages.push({ role: 'user', content: 'You are out of time for this run. Do not call any more tools. Say what you finished and what is left.' })
     const res = await chatTools(bot.workspaceId, { model: opts.model, messages, tools: last ? [] : tools })
