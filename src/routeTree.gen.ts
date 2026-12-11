@@ -28,6 +28,7 @@ import { Route as AppSearchRouteImport } from './routes/app.search'
 import { Route as AppSecretsRouteImport } from './routes/app.secrets'
 import { Route as AppSettingsRouteImport } from './routes/app.settings'
 import { Route as AppSkillsRouteImport } from './routes/app.skills'
+import { Route as AppSpendRouteImport } from './routes/app.spend'
 import { Route as AppTrashRouteImport } from './routes/app.trash'
 import { Route as InviteTokenRouteImport } from './routes/invite.$token'
 import { Route as UTokenRouteImport } from './routes/u.$token'
@@ -137,6 +138,11 @@ const AppSkillsRoute = AppSkillsRouteImport.update({
   path: '/skills',
   getParentRoute: () => AppRoute,
 } as any)
+const AppSpendRoute = AppSpendRouteImport.update({
+  id: '/spend',
+  path: '/spend',
+  getParentRoute: () => AppRoute,
+} as any)
 const AppTrashRoute = AppTrashRouteImport.update({
   id: '/trash',
   path: '/trash',
@@ -222,6 +228,7 @@ export interface FileRoutesByFullPath {
   '/app/secrets': typeof AppSecretsRoute
   '/app/settings': typeof AppSettingsRoute
   '/app/skills': typeof AppSkillsRoute
+  '/app/spend': typeof AppSpendRoute
   '/app/trash': typeof AppTrashRoute
   '/invite/$token': typeof InviteTokenRoute
   '/u/$token': typeof UTokenRoute
@@ -255,6 +262,7 @@ export interface FileRoutesByTo {
   '/app/secrets': typeof AppSecretsRoute
   '/app/settings': typeof AppSettingsRoute
   '/app/skills': typeof AppSkillsRoute
+  '/app/spend': typeof AppSpendRoute
   '/app/trash': typeof AppTrashRoute
   '/invite/$token': typeof InviteTokenRoute
   '/u/$token': typeof UTokenRoute
@@ -290,6 +298,7 @@ export interface FileRoutesById {
   '/app/secrets': typeof AppSecretsRoute
   '/app/settings': typeof AppSettingsRoute
   '/app/skills': typeof AppSkillsRoute
+  '/app/spend': typeof AppSpendRoute
   '/app/trash': typeof AppTrashRoute
   '/invite/$token': typeof InviteTokenRoute
   '/u/$token': typeof UTokenRoute
@@ -326,6 +335,7 @@ export interface FileRouteTypes {
     | '/app/secrets'
     | '/app/settings'
     | '/app/skills'
+    | '/app/spend'
     | '/app/trash'
     | '/invite/$token'
     | '/u/$token'
@@ -359,6 +369,7 @@ export interface FileRouteTypes {
     | '/app/secrets'
     | '/app/settings'
     | '/app/skills'
+    | '/app/spend'
     | '/app/trash'
     | '/invite/$token'
     | '/u/$token'
@@ -393,6 +404,7 @@ export interface FileRouteTypes {
     | '/app/secrets'
     | '/app/settings'
     | '/app/skills'
+    | '/app/spend'
     | '/app/trash'
     | '/invite/$token'
     | '/u/$token'
@@ -558,6 +570,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppSkillsRouteImport
       parentRoute: typeof AppRoute
     }
+    '/app/spend': {
+      id: '/app/spend'
+      path: '/spend'
+      fullPath: '/app/spend'
+      preLoaderRoute: typeof AppSpendRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/app/trash': {
       id: '/app/trash'
       path: '/trash'
@@ -662,6 +681,7 @@ interface AppRouteChildren {
   AppSecretsRoute: typeof AppSecretsRoute
   AppSettingsRoute: typeof AppSettingsRoute
   AppSkillsRoute: typeof AppSkillsRoute
+  AppSpendRoute: typeof AppSpendRoute
   AppTrashRoute: typeof AppTrashRoute
   AppIndexRoute: typeof AppIndexRoute
   AppBotsBotIdRoute: typeof AppBotsBotIdRoute
@@ -686,6 +706,7 @@ const AppRouteChildren: AppRouteChildren = {
   AppSecretsRoute: AppSecretsRoute,
   AppSettingsRoute: AppSettingsRoute,
   AppSkillsRoute: AppSkillsRoute,
+  AppSpendRoute: AppSpendRoute,
   AppTrashRoute: AppTrashRoute,
   AppIndexRoute: AppIndexRoute,
   AppBotsBotIdRoute: AppBotsBotIdRoute,
@@ -718,13 +739,3 @@ const rootRouteChildren: RootRouteChildren = {
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)
   ._addFileTypes<FileRouteTypes>()
-
-import type { getRouter } from './router.tsx'
-import type { startInstance } from './start.ts'
-declare module '@tanstack/react-start' {
-  interface Register {
-    ssr: true
-    router: Awaited<ReturnType<typeof getRouter>>
-    config: Awaited<ReturnType<typeof startInstance.getOptions>>
-  }
-}

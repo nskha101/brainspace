@@ -893,6 +893,10 @@ export const botSpendFn = createServerFn({ method: 'GET' })
   .validator(v<{ days?: number }>)
   .handler(({ data }) => run(async () => (await import('../server/services/bots')).botSpend(await actor(), { days: data.days })))
 
+export const aiSpendFn = createServerFn({ method: 'GET' })
+  .validator(v<{ days?: number }>)
+  .handler(({ data }) => run(async () => (await import('../server/services/ai-spend')).aiSpend(await actor(), { days: data.days })))
+
 export const botRunCancelFn = createServerFn({ method: 'POST' })
   .validator(v<{ id: string }>)
   .handler(({ data }) => run(async () => (await import('../server/services/bots')).cancelRun(await actor(), data.id)))

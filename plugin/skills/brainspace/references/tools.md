@@ -972,6 +972,16 @@ Who: members and admins.
 | `model` | string \| null |  | Admins: default model id, or null for the Brainspace default. |
 | `listModels` | boolean |  |  |
 
+### `ai_spend`
+
+Admins: everything the workspace spent on models over the last days (30 by default, 90 at most), which is every bot run plus the ai.* calls of every flow run. Gives the total, the split between bots and flows (sources), then spend by bot, by flow, by person and by day (UTC). cost is US dollars at Vercel AI Gateway's list price for the model when each call ran, so it is an estimate of the bill, not the bill. A run counts for whoever started it, or for the person it ran as when a schedule, webhook or message started it. A bot that a flow started counts under bots. unpricedRuns counts runs that used tokens but have no cost: ones from before costs were recorded, or on a model the gateway lists no price for. A bot or flow you cannot open has no id or name, only its owner. For bots alone, with a split by model, use bot_spend.
+
+Who: admins only.
+
+| Argument | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `days` | integer |  |  |
+
 ## Bots
 
 ### `bots_list`

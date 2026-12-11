@@ -13,7 +13,7 @@ import * as dbs from '../services/databases'
 import { search } from '../services/search'
 import { getSkill, listSkills } from '../services/skills'
 import { callConnectionTool, connectionToolInfo, searchTools } from '../services/connections'
-import { chat, decide, strictSchema } from '../services/ai'
+import { chat, decide, strictSchema, type AiSpend } from '../services/ai'
 import { renderPdf } from '../services/pdf'
 import { decryptRunSecrets, hostAllowed, resolveSecrets, touchSecret } from '../services/secrets'
 import { actorFor } from '../services/workspaces'
@@ -603,7 +603,7 @@ export class FlowBrain extends WorkerEntrypoint<Env, BrainProps> {
             { role: 'user', content: `${a.task ?? 'Write it.'}${a.format === 'text' ? '\n\nPlain text, no markdown.' : '\n\nFormat: markdown.'}${ctxText}` },
           ],
         })
-        await this.#countAi(c, res.tokens)
+        await this.#countAi(c, res.spend)
         return res.text
       case 'extract': {
         if (!a.schema || typeof a.schema !== 'object') throw new AppError('invalid', 'ai.extract needs a JSON schema in `schema`.')
@@ -617,7 +617,7 @@ export class FlowBrain extends WorkerEntrypoint<Env, BrainProps> {
             { role: 'user', content: `${a.task ?? 'Extract the data described by the schema.'}\n\nInput:\n${typeof a.input === 'string' ? a.input : JSON.stringify(a.input, null, 2)}${ctxText}` },
           ],
         })
-        await this.#countAi(c, res.tokens)
+        await this.#countAi(c, res.spend)
         return (a.schema as { type?: string }).type === 'object' ? res.json : (res.json as { value: unknown }).value
       }
       case 'classify': {
@@ -631,18 +631,18 @@ export class FlowBrain extends WorkerEntrypoint<Env, BrainProps> {
             { role: 'user', content: `${a.task ?? 'Pick the best label.'}\n\nLabels: ${labels.join(', ')}\n\nInput:\n${typeof a.input === 'string' ? a.input : JSON.stringify(a.input, null, 2)}${ctxText}` },
           ],
         })
-        await this.#countAi(c, res.tokens)
+        await this.#countAi(c, res.spend)
         return res.json
       }
       case 'decide': {
         const d = await decide(c.run.workspaceId, { model: a.model || undefined, input: a.context === undefined ? a.input : { input: a.input, context: a.context }, questions: a.questions })
-        await this.#countAi(c, d.tokens)
+        await this.#countAi(c, d.spend)
         return d.answers
       }
       case 'chat': {
         const messages = Array.isArray(a.messages) ? a.messages : [{ role: 'user', content: String(a.prompt ?? '') }]
         res = await chat(c.run.workspaceId, { model, maxTokens: a.maxTokens, temperature: a.temperature, messages: [{ role: 'system', content: system }, ...messages] })
-        await this.#countAi(c, res.tokens)
+        await this.#countAi(c, res.spend)
         return { text: res.text, model: res.model, tokens: res.tokens }
       }
     }
@@ -659,10 +659,16 @@ export class FlowBrain extends WorkerEntrypoint<Env, BrainProps> {
     return { ...team, content: 'content' in doc ? String(doc.content ?? '') : '' }
   }
 
-  async #countAi(c: RunCtx, tokens: number) {
+  async #countAi(c: RunCtx, used: AiSpend) {
     await getDb()
       .update(flowRun)
-      .set({ aiCalls: sql`${flowRun.aiCalls} + 1`, aiTokens: sql`${flowRun.aiTokens} + ${tokens}` })
+      .set({
+        aiCalls: sql`${flowRun.aiCalls} + 1`,
+        aiTokens: sql`${flowRun.aiTokens} + ${used.tokens}`,
+        aiInputTokens: sql`${flowRun.aiInputTokens} + ${used.inputTokens}`,
+        aiOutputTokens: sql`${flowRun.aiOutputTokens} + ${used.outputTokens}`,
+        ...(used.cost !== null ? { aiCost: sql`coalesce(${flowRun.aiCost}, 0) + ${used.cost}` } : {}),
+      })
       .where(eq(flowRun.id, c.run.id))
   }
 

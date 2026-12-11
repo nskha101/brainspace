@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import * as flows from '../services/flows'
 import { getAiSettings, listModels, setAiSettings } from '../services/ai'
+import { aiSpend } from '../services/ai-spend'
 import { listSecrets, removeSecret, setSecret } from '../services/secrets'
 import { appUrl } from '../env'
 import { VERIFY_SCHEMES } from '../flows/webhook-verify'
@@ -301,5 +302,15 @@ export const FLOW_TOOLS: ToolDef[] = [
       const settings = a.key !== undefined || a.model !== undefined ? await setAiSettings(actor, a) : await getAiSettings(actor)
       return a.listModels ? { ...settings, models: (await listModels()).map((m) => m.id) } : settings
     },
+  },
+  {
+    name: 'ai_spend',
+    title: 'AI spend',
+    description:
+      'Admins: everything the workspace spent on models over the last days (30 by default, 90 at most), which is every bot run plus the ai.* calls of every flow run. Gives the total, the split between bots and flows (sources), then spend by bot, by flow, by person and by day (UTC). cost is US dollars at Vercel AI Gateway\'s list price for the model when each call ran, so it is an estimate of the bill, not the bill. A run counts for whoever started it, or for the person it ran as when a schedule, webhook or message started it. A bot that a flow started counts under bots. unpricedRuns counts runs that used tokens but have no cost: ones from before costs were recorded, or on a model the gateway lists no price for. A bot or flow you cannot open has no id or name, only its owner. For bots alone, with a split by model, use bot_spend.',
+    schema: z.object({ days: z.number().int().min(1).max(90).optional() }),
+    minRole: 'admin',
+    readOnly: true,
+    run: async (actor, a) => aiSpend(actor, a),
   },
 ]

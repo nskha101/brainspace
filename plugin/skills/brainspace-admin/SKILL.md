@@ -61,7 +61,7 @@ Agents that don't support skills still see them as MCP prompts once the server i
 
 ## AI for flows and bots
 
-Flows and bots call AI models through Vercel AI Gateway with the workspace's own key, so usage bills to the team's Vercel account. `workspace_ai` shows whether a key is set and the default model. Admins set the key (`workspace_ai({ key })`) and the default model (`workspace_ai({ model: "google/gemini-4-argon" })`). `workspace_ai({ listModels: true })` lists the available model ids. A flow can pick its own model with `model:` in its FLOW.md.
+Flows and bots call AI models through Vercel AI Gateway with the workspace's own key, so usage bills to the team's Vercel account. `workspace_ai` shows whether a key is set and the default model. Admins set the key (`workspace_ai({ key })`) and the default model (`workspace_ai({ model: "google/gemini-4-argon" })`). `workspace_ai({ listModels: true })` lists the available model ids. A flow can pick its own model with `model:` in its FLOW.md. `ai_spend` tells an admin what the workspace spent over the last days, split between bots and flows and by bot, flow, person and day. Costs are AI Gateway's list prices, so they estimate the bill.
 
 ## Secrets
 

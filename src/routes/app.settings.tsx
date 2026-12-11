@@ -102,6 +102,15 @@ function AiSettings({ ai }: { ai: { configured: boolean; model: string; defaultM
           Vercel AI Gateway
         </a>{' '}
         with this workspace's key, so usage bills to your Vercel account.
+        {ai.canEdit && (
+          <>
+            {' '}
+            <Link to="/app/spend" className="underline">
+              See what they have spent
+            </Link>
+            .
+          </>
+        )}
       </p>
       <div className="mt-5 space-y-5">
         <Field

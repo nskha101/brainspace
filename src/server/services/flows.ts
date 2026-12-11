@@ -638,7 +638,7 @@ export async function getRun(actor: Actor, runId: string) {
     pendingApproval: r.pendingApproval,
     codeVersion: r.codeVersion,
     model: r.model,
-    ai: { calls: r.aiCalls, tokens: r.aiTokens },
+    ai: { calls: r.aiCalls, tokens: r.aiTokens, inputTokens: r.aiInputTokens, outputTokens: r.aiOutputTokens, cost: r.aiCost },
     diagram: await describeCalls(actor, f, f.codeHash === r.codeHash ? (f.diagram ?? []) : await diagramFor(r)),
     steps: steps.map((s) => ({
       name: s.name,

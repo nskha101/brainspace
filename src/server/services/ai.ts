@@ -7,7 +7,7 @@ import { getEnv } from '../env'
 import { AppError, invalid } from '../errors'
 import { DEFAULT_MODEL } from '../flows/manifest'
 import { logActivity } from './activity'
-import { turnCost, type ModelPricing } from './ai-cost'
+import { turnCost, type ModelPricing, type TurnUsage } from './ai-cost'
 
 const GATEWAY = 'https://ai-gateway.vercel.sh/v1'
 
@@ -89,12 +89,43 @@ export async function modelPricing(model: string): Promise<ModelPricing | null> 
 }
 
 type Message = { role: 'system' | 'user' | 'assistant'; content: string }
-export type AiUsage = { calls: number; tokens: number }
+
+/** What one call to a model used, and what that costs in US dollars at the gateway's list price. Null when it lists none. */
+export type AiSpend = TurnUsage & { tokens: number; cost: number | null }
+
+/** Token counts as the gateway reports them, in OpenAI's names or (from /decisions) Anthropic's. */
+type Usage = {
+  total_tokens?: number
+  prompt_tokens?: number
+  completion_tokens?: number
+  input_tokens?: number
+  output_tokens?: number
+  // Cache writes have no place in OpenAI's usage, so where a provider's count lands isn't settled.
+  cache_creation_input_tokens?: number
+  prompt_tokens_details?: { cached_tokens?: number; cache_creation_input_tokens?: number; cache_write_tokens?: number }
+}
+
+function countUsage(u: Usage | null | undefined): TurnUsage & { tokens: number } {
+  const inputTokens = u?.prompt_tokens ?? u?.input_tokens ?? 0
+  const outputTokens = u?.completion_tokens ?? u?.output_tokens ?? 0
+  return {
+    tokens: u?.total_tokens ?? inputTokens + outputTokens,
+    inputTokens,
+    outputTokens,
+    cachedTokens: u?.prompt_tokens_details?.cached_tokens ?? 0,
+    cacheWriteTokens: u?.prompt_tokens_details?.cache_creation_input_tokens ?? u?.prompt_tokens_details?.cache_write_tokens ?? u?.cache_creation_input_tokens ?? 0,
+  }
+}
+
+/** Put a price on what a call used. A call whose input and output weren't reported can't be priced. */
+async function spent(model: string, used: TurnUsage & { tokens: number }): Promise<AiSpend> {
+  return { ...used, cost: used.inputTokens || used.outputTokens ? turnCost(await modelPricing(model).catch(() => null), used) : null }
+}
 
 export async function chat(
   workspaceId: string,
   opts: { model?: string; messages: Message[]; schema?: Record<string, unknown>; maxTokens?: number; temperature?: number },
-): Promise<{ text: string; json?: unknown; model: string; tokens: number }> {
+): Promise<{ text: string; json?: unknown; model: string; tokens: number; spend: AiSpend }> {
   const s = await aiSettings(workspaceId)
   if (!s.key) {
     throw new AppError('invalid', 'AI is not set up for this workspace.', {
@@ -130,7 +161,7 @@ export async function chat(
       hint: res.status === 404 || res.status === 400 ? 'Check the model id against the AI Gateway model list.' : res.status === 401 ? 'The workspace AI key was rejected. An admin can replace it in Settings → AI.' : undefined,
     })
   }
-  const { text, tokens } = await readCompletion(res, model)
+  const { text, usage } = await readCompletion(res, model)
   let json: unknown
   if (opts.schema) {
     try {
@@ -139,32 +170,33 @@ export async function chat(
       throw new AppError('upstream', `${model} didn't return valid JSON for the schema.`, { hint: 'Try a different model, or simplify the schema.' })
     }
   }
-  return { text, json, model, tokens }
+  const spend = await spent(model, countUsage(usage))
+  return { text, json, model, tokens: spend.tokens, spend }
 }
 
 type Completion = {
   choices?: { message?: { content?: string }; delta?: { content?: string | null } }[]
-  usage?: { total_tokens?: number } | null
+  usage?: Usage | null
   error?: { message?: string } | string
 }
 
 /** The text of a chat completion, whether the gateway streamed it or sent it whole. */
-async function readCompletion(res: Response, model: string): Promise<{ text: string; tokens: number }> {
+async function readCompletion(res: Response, model: string): Promise<{ text: string; usage: Usage | null }> {
   if (!res.body || !(res.headers.get('content-type') ?? '').includes('text/event-stream')) {
     const data = (await res.json().catch(() => ({}))) as Completion
-    return { text: data.choices?.[0]?.message?.content ?? '', tokens: data.usage?.total_tokens ?? 0 }
+    return { text: data.choices?.[0]?.message?.content ?? '', usage: data.usage ?? null }
   }
   let text = ''
-  let tokens = 0
+  let usage: Usage | null = null
   await readSse<Completion>(res.body, (chunk) => {
     if (chunk.error) {
       const msg = typeof chunk.error === 'string' ? chunk.error : chunk.error.message
       throw new AppError('upstream', `AI Gateway (${model}) stopped mid-answer: ${msg ?? 'no details'}`)
     }
     text += chunk.choices?.[0]?.delta?.content ?? ''
-    if (chunk.usage?.total_tokens) tokens = chunk.usage.total_tokens
+    if (chunk.usage) usage = chunk.usage
   })
-  return { text, tokens }
+  return { text, usage }
 }
 
 /**
@@ -224,7 +256,7 @@ export type DecisionQuestion =
 export async function decide(
   workspaceId: string,
   opts: { model?: string; input: unknown; questions: Record<string, DecisionQuestion> },
-): Promise<{ answers: Record<string, Record<string, unknown>>; model: string; tokens: number }> {
+): Promise<{ answers: Record<string, Record<string, unknown>>; model: string; tokens: number; spend: AiSpend }> {
   const s = await aiSettings(workspaceId)
   if (!s.key) {
     throw new AppError('invalid', 'AI is not set up for this workspace.', {
@@ -257,7 +289,7 @@ export async function decide(
   })
   const data = (await res.json().catch(() => ({}))) as {
     answers?: ({ name?: string; type?: string } & Record<string, unknown>)[]
-    usage?: Record<string, number>
+    usage?: Usage
     error?: { message?: string } | string
   }
   if (!res.ok || !Array.isArray(data.answers)) {
@@ -271,8 +303,8 @@ export async function decide(
     const { name, type: _type, ...rest } = a
     answers[name ?? names[i]!] = rest
   })
-  const u = data.usage ?? {}
-  return { answers, model, tokens: u.total_tokens ?? (u.input_tokens ?? u.prompt_tokens ?? 0) + (u.output_tokens ?? u.completion_tokens ?? 0) }
+  const spend = await spent(model, countUsage(data.usage))
+  return { answers, model, tokens: spend.tokens, spend }
 }
 
 /** Make an object schema strict the way OpenAI-style structured output wants it. */
@@ -313,27 +345,13 @@ export async function modelSeesImages(model: string) {
 
 export type ToolSpec = { name: string; description: string; parameters: Record<string, unknown> }
 
-type ToolTurn = {
+type ToolTurn = TurnUsage & {
   text: string
   reasoning: string
   calls: ToolCall[]
   tokens: number
-  /** Everything sent to the model this turn, cached or not. */
-  inputTokens: number
-  /** Everything it wrote back, reasoning included. */
-  outputTokens: number
-  cachedTokens: number
-  /** Of the input, what the provider wrote to its prompt cache, which some charge more for. */
-  cacheWriteTokens: number
 }
-type ToolUsage = {
-  total_tokens?: number
-  prompt_tokens?: number
-  completion_tokens?: number
-  // Cache writes have no place in OpenAI's usage, so where a provider's count lands isn't settled.
-  cache_creation_input_tokens?: number
-  prompt_tokens_details?: { cached_tokens?: number; cache_creation_input_tokens?: number; cache_write_tokens?: number }
-}
+type ToolUsage = Usage
 type ReasoningDetail = { type?: string; text?: string; summary?: string; index?: number }
 type ToolAnswer = {
   content?: string | null
@@ -368,11 +386,7 @@ const toolTurn = (m: { text: string; reasoning: string; details: string; calls: 
   text: m.text,
   reasoning: (m.reasoning.trim() ? m.reasoning : m.details).trim(),
   calls: m.calls.filter((c) => c.name).map((c, i) => ({ id: c.id || `call_${i}`, name: c.name, arguments: c.arguments || '{}' })),
-  tokens: m.usage?.total_tokens ?? (m.usage?.prompt_tokens ?? 0) + (m.usage?.completion_tokens ?? 0),
-  inputTokens: m.usage?.prompt_tokens ?? 0,
-  outputTokens: m.usage?.completion_tokens ?? 0,
-  cachedTokens: m.usage?.prompt_tokens_details?.cached_tokens ?? 0,
-  cacheWriteTokens: m.usage?.prompt_tokens_details?.cache_creation_input_tokens ?? m.usage?.prompt_tokens_details?.cache_write_tokens ?? m.usage?.cache_creation_input_tokens ?? 0,
+  ...countUsage(m.usage),
 })
 
 /**
@@ -507,7 +521,7 @@ export async function chatTools(
     // Google, OpenAI and DeepSeek cache by themselves.
     providerOptions: { gateway: { caching: 'auto' } },
   })
-  const priced = async (turn: ToolTurn) => ({ ...turn, model, cost: turn.inputTokens || turn.outputTokens ? turnCost(await modelPricing(model).catch(() => null), turn) : null })
+  const priced = async (turn: ToolTurn) => ({ ...turn, model, cost: (await spent(model, turn)).cost })
   try {
     return await priced(await sendToolTurn(s.key, model, body))
   } catch (err) {

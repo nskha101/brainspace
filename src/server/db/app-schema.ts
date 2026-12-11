@@ -635,6 +635,16 @@ export const flowRun = sqliteTable(
     error: text('error'),
     aiCalls: integer('ai_calls').notNull().default(0),
     aiTokens: integer('ai_tokens').notNull().default(0),
+    /** Of `aiTokens`, everything sent to the models, cached or not. Zero on runs from before this was counted. */
+    aiInputTokens: integer('ai_input_tokens').notNull().default(0),
+    /** Of `aiTokens`, what the models wrote back. */
+    aiOutputTokens: integer('ai_output_tokens').notNull().default(0),
+    /**
+     * What the run's ai.* calls cost in US dollars, at AI Gateway's list price for each call's model.
+     * Null when no call could be priced: an older run, or a model the gateway lists no price for.
+     * A bot the run started keeps its own cost, on its bot_run.
+     */
+    aiCost: real('ai_cost'),
     createdAt: ts('created_at'),
     finishedAt: integer('finished_at', { mode: 'timestamp_ms' }),
   },

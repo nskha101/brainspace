@@ -7,7 +7,7 @@ import { Badge, Button, ItemIcon, Textarea } from '../components/ui'
 import { FlowDiagram, Label, describeRunStep } from '../components/FlowDiagram'
 import { RunStatus, duration } from '../components/FlowForms'
 import { MarkdownEditor } from '../components/Editor'
-import { cn, errMessage, tabTitle, timeAgo } from '../lib/utils'
+import { cn, errMessage, tabTitle, timeAgo, usd } from '../lib/utils'
 
 export const Route = createFileRoute('/app/flows/runs/$runId')({
   loader: ({ params }) => flowRunGetFn({ data: { id: params.runId } }),
@@ -90,7 +90,7 @@ function RunPage() {
         )}
         {r.runAs.id !== r.startedBy.id ? `, running as ${r.runAs.name}` : ''} · {timeAgo(r.createdAt)} · {duration(r.createdAt, r.finishedAt)}
         {r.codeVersion ? ` · code v${r.codeVersion}` : ''}
-        {r.ai.calls ? ` · ${r.ai.calls} AI call${r.ai.calls > 1 ? 's' : ''} (${r.ai.tokens.toLocaleString()} tokens, ${r.model})` : ''}
+        {r.ai.calls ? ` · ${r.ai.calls} AI call${r.ai.calls > 1 ? 's' : ''} (${r.ai.cost !== null ? `${usd(r.ai.cost)}, ` : ''}${r.ai.tokens.toLocaleString()} tokens, ${r.model})` : ''}
       </p>
       {r.test && (
         <p className="mt-3 rounded-lg border border-line bg-paper px-3.5 py-2.5 text-[13px] text-ink-2">
