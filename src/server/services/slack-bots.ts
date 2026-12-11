@@ -254,8 +254,16 @@ export async function handleSlackEvents(req: Request): Promise<Response> {
   // Redeliveries are handled like first deliveries: Slack also retries ones that never got here,
   // and each bot takes a given message once (askSlack and watchSlack key on channel and ts).
   if (body.type === 'event_callback' && body.event?.type === 'message') {
-    background(route(body).catch((err) => console.error('[slack-bots] event failed', body.event_id, err)))
-    background(watch(body).catch((err) => console.error('[slack-bots] watch failed', body.event_id, err)))
+    // A message that asks a bot in the channel it watches is a request, not also something it saw:
+    // the watch waits to hear which bots the message was for, and leaves those out.
+    const asked = new Promise<Set<string>>((resolve) => {
+      background(
+        route(body, resolve)
+          .catch((err) => console.error('[slack-bots] event failed', body.event_id, err))
+          .finally(() => resolve(new Set())),
+      )
+    })
+    background(asked.then((skip) => watch(body, skip)).catch((err) => console.error('[slack-bots] watch failed', body.event_id, err)))
     // People who connected their own Slack account: their flows' Slack triggers. A redelivery already started its runs.
     if (!req.headers.get('x-slack-retry-num')) {
       background(import('./slack-account').then((m) => m.deliverEvent(body)).catch((err) => console.error('[slack-account] event failed', body.event_id, err)))
@@ -319,7 +327,8 @@ export async function currentRole(workspaceId: string, userId: string) {
   return m ?? null
 }
 
-async function route(body: Obj) {
+/** `asked` is told which bots the message was for, before any of them is asked. It isn't called when there are none. */
+async function route(body: Obj, asked?: (botIds: Set<string>) => void) {
   const e = body.event as Obj
   // Edits, deletes, joins and anything an app posted (our own answers included) are not someone asking.
   if ((e.subtype && e.subtype !== 'file_share' && e.subtype !== 'thread_broadcast') || e.bot_id || !e.user || e.user === 'USLACKBOT') return
@@ -408,6 +417,7 @@ async function route(body: Obj) {
     if (b) targets.set(b.id, b)
   }
 
+  asked?.(new Set(targets.keys()))
   const handles = new Map(bots.filter((b) => b.slackGroupId && b.slackHandle).map((b) => [b.slackGroupId!, b.slackHandle!]))
   for (const b of targets.values()) {
     await askBot(b, e, teamId, askers.get(b.workspaceId), handles).catch((err) => console.error('[slack-bots] ask failed', b.id, err))
@@ -732,7 +742,8 @@ export async function slackPictures(b: Pick<BotRow, 'workspaceId' | 'slackConnec
  * and replies under it with the Slack connection if its job is to.
  *
  * What the app posts as itself never wakes a bot, so one that posts in the channel
- * it watches doesn't set itself off.
+ * it watches doesn't set itself off. A message that mentions the bot is a request
+ * to it, answered as one, and doesn't start a watch run as well.
  */
 
 const MAX_WATCH_PHRASES = 5
@@ -837,7 +848,7 @@ export const watchMatches = (w: Pick<SlackWatch, 'contains'>, text: string) => {
   return w.contains.every((p) => t.includes(p.toLowerCase()))
 }
 
-async function watch(body: Obj) {
+async function watch(body: Obj, asked: Set<string>) {
   const e = body.event as Obj
   // New top-level messages only: no edits, deletes or joins, and no replies in a thread.
   if (e.subtype && e.subtype !== 'bot_message' && e.subtype !== 'file_share') return
@@ -854,7 +865,7 @@ async function watch(body: Obj) {
   const botAuth = ((body.authorizations ?? []) as Obj[]).find((a) => a.is_bot)
   for (const b of bots) {
     const w = b.slackWatch!
-    if (!watchMatches(w, text)) continue
+    if (asked.has(b.id) || !watchMatches(w, text)) continue
     const app = await slackAppFor(b.workspaceId, w.connectionId)
     if (!app || app.install.teamId !== teamId || (e.user && e.user === app.install.botUserId)) continue
     // Slack names one install per event. When it is someone's connected account, the app may have left the channel since.
