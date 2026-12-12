@@ -145,10 +145,63 @@ async function saveCredential(conn: ConnRow, key: string, data: CredentialData, 
     })
 }
 
+/**
+ * Changes a stored credential from what is stored now, not from an older copy.
+ *
+ * Calls to one connection run at the same time and each loads the credential when it
+ * starts. Writing that copy back whole would undo whatever another call saved since,
+ * above all the tokens from an OAuth refresh, whose old refresh token the server has
+ * already retired. So the write only lands if the row is still what was read, and
+ * otherwise reads it again. The last try writes regardless, so a refresh's tokens are
+ * never dropped.
+ */
+async function updateCredential(
+  conn: ConnRow,
+  key: string,
+  change: (now: CredentialData) => CredentialData,
+  oauthState?: string | null,
+): Promise<CredentialData> {
+  const db = getDb()
+  const where = and(eq(connectionCredential.connectionId, conn.id), eq(connectionCredential.userId, key))
+  for (let attempt = 1; ; attempt++) {
+    const { row, data } = await loadCredential(conn, key)
+    const next = change(data)
+    const enc = await encryptJson(next)
+    const state = oauthState !== undefined ? { oauthState } : {}
+    if (attempt >= 5) {
+      await saveCredential(conn, key, next, oauthState)
+      return next
+    }
+    const done = row
+      ? await db
+          .update(connectionCredential)
+          .set({ data: enc, updatedAt: new Date(), ...state })
+          .where(and(where, eq(connectionCredential.data, row.data)))
+          .returning({ id: connectionCredential.connectionId })
+      : await db
+          .insert(connectionCredential)
+          .values({ connectionId: conn.id, userId: key, data: enc, oauthState: oauthState ?? null })
+          .onConflictDoNothing()
+          .returning({ id: connectionCredential.connectionId })
+    if (done.length > 0) return next
+  }
+}
+
+/** Whether two token sets are the same grant at the same point (an access or refresh token in common). */
+function sameTokens(a: StoredOAuthTokens | undefined, b: StoredOAuthTokens | undefined) {
+  if (!a || !b) return a === b
+  return a.access_token === b.access_token || (!!a.refresh_token && a.refresh_token === b.refresh_token)
+}
+
+/** Credential fields an OAuth provider writes. Everything else in the row belongs to other code. */
+type OAuthField = 'tokens' | 'clientInformation' | 'codeVerifier' | 'discoveryState' | 'authorizationServerUrl' | 'resourceUrl'
+
 /** OAuth client provider for upstream MCP servers, persisted (encrypted) in D1. */
 class DbOAuthProvider implements OAuthClientProvider {
   authorizationUrl?: URL
   private stateValue?: string
+  /** Fields changed here and not yet written. Only these are written, over what is stored now. */
+  private dirty = new Set<OAuthField>()
   constructor(
     private conn: ConnRow,
     private key: string,
@@ -192,14 +245,14 @@ class DbOAuthProvider implements OAuthClientProvider {
   }
   async saveClientInformation(info: StoredOAuthClientInformation) {
     this.data.clientInformation = info
-    await this.persist()
+    await this.persist('clientInformation')
   }
   tokens() {
     return this.data.tokens
   }
   async saveTokens(tokens: StoredOAuthTokens) {
     this.data.tokens = tokens
-    await this.persist()
+    await this.persist('tokens')
   }
   redirectToAuthorization(url: URL) {
     // Google only issues a refresh token when asked for offline access, and
@@ -212,40 +265,82 @@ class DbOAuthProvider implements OAuthClientProvider {
   }
   async saveCodeVerifier(v: string) {
     this.data.codeVerifier = v
-    await this.persist()
+    await this.persist('codeVerifier')
   }
   codeVerifier() {
     if (!this.data.codeVerifier) throw new Error('No PKCE verifier saved')
     return this.data.codeVerifier
   }
   async invalidateCredentials(scope: 'all' | 'client' | 'tokens' | 'verifier' | 'discovery') {
-    if (scope === 'all' || scope === 'client') delete this.data.clientInformation
-    if (scope === 'all' || scope === 'tokens') delete this.data.tokens
-    if (scope === 'all' || scope === 'verifier') delete this.data.codeVerifier
-    if (scope === 'all' || scope === 'discovery') delete this.data.discoveryState
-    await this.persist()
+    const dropped: Record<typeof scope, OAuthField[]> = {
+      all: ['clientInformation', 'tokens', 'codeVerifier', 'discoveryState'],
+      client: ['clientInformation'],
+      verifier: ['codeVerifier'],
+      discovery: ['discoveryState'],
+      tokens: [],
+    }
+    for (const f of dropped[scope]) {
+      delete this.data[f]
+      this.dirty.add(f)
+    }
+    if (scope !== 'tokens') {
+      await this.persist()
+      return
+    }
+
+    // The SDK drops the tokens after a refresh fails, usually with invalid_grant. Most
+    // often that is because another call refreshed with the same refresh token first:
+    // the server retired it and the other call already saved the new tokens. Keep
+    // those and continue with them, rather than deleting them and the connection.
+    const held = this.data.tokens
+    const saved = await this.persist(undefined, (now) => {
+      if (now.tokens && !sameTokens(now.tokens, held)) return
+      delete now.tokens
+    })
+    if (saved.tokens) this.data.tokens = saved.tokens
+    else delete this.data.tokens
   }
   async saveDiscoveryState(s: OAuthDiscoveryState) {
     this.data.discoveryState = s
-    await this.persist()
+    await this.persist('discoveryState')
   }
   discoveryState() {
     return this.data.discoveryState
   }
   async saveAuthorizationServerUrl(u: string) {
     this.data.authorizationServerUrl = u
+    this.dirty.add('authorizationServerUrl')
   }
   authorizationServerUrl() {
     return this.data.authorizationServerUrl
   }
   async saveResourceUrl(u: string) {
     this.data.resourceUrl = u
+    this.dirty.add('resourceUrl')
   }
   resourceUrl() {
     return this.data.resourceUrl
   }
-  async persist() {
-    await saveCredential(this.conn, this.key, this.data, this.stateValue ?? undefined)
+  /** Writes the fields changed here over the stored credential, leaving the rest as stored. */
+  async persist(field?: OAuthField, alsoChange?: (now: CredentialData) => void) {
+    if (field) this.dirty.add(field)
+    const fields = [...this.dirty]
+    this.dirty.clear()
+    const mine = this.data as Record<OAuthField, unknown>
+    return updateCredential(
+      this.conn,
+      this.key,
+      (now) => {
+        const next = now as Record<OAuthField, unknown>
+        for (const f of fields) {
+          if (mine[f] === undefined) delete next[f]
+          else next[f] = mine[f]
+        }
+        alsoChange?.(now)
+        return now
+      },
+      this.stateValue ?? undefined,
+    )
   }
 }
 
@@ -1184,9 +1279,8 @@ async function contextDevToken(conn: ConnRow, key: string) {
   if (!client) throw contextDevAppMissing()
   try {
     const next = await refreshContextDevToken(client, t.refreshToken, reauthHint(conn))
-    // Re-read before saving: the handshake cache lives in the same row.
-    const { data: now } = await loadCredential(conn, key)
-    await saveCredential(conn, key, { ...now, contextDev: { ...t, ...next } })
+    // Written over what is stored now: the handshake cache lives in the same row.
+    await updateCredential(conn, key, (now) => ({ ...now, contextDev: { ...t, ...next } }))
     return next.accessToken
   } catch (err) {
     // Each refresh replaces the refresh token, so two calls renewing at once can
@@ -1228,9 +1322,7 @@ type UpstreamSession =
 type CredentialWithSession = CredentialData & { session?: UpstreamSession }
 
 async function saveSession(conn: ConnRow, key: string, session: UpstreamSession | undefined) {
-  const { data } = await loadCredential(conn, key)
-  const next = { ...(data as CredentialWithSession), session }
-  await saveCredential(conn, key, next)
+  await updateCredential(conn, key, (data) => ({ ...(data as CredentialWithSession), session }))
 }
 
 function freshSession(s: UpstreamSession | undefined) {
@@ -1289,8 +1381,31 @@ async function connectClient(conn: ConnRow, key: string, opts: { fresh?: boolean
   return { client, reused: false }
 }
 
-/** Run something against an upstream, reusing the cached handshake and retrying once if it went stale. */
+/** How long a call that lost a refresh race waits for the winner to save its tokens. */
+const REFRESH_RACE_WAIT_MS = 1500
+
+/**
+ * Run something against an upstream. When an OAuth sign-in is rejected, it may only be
+ * that another call refreshed the same tokens at the same moment and this one was left
+ * holding the retired refresh token. If tokens are stored once the winner has had time
+ * to save them, go again once with those.
+ */
 async function withClient<T>(conn: ConnRow, key: string, fn: (client: Client) => Promise<T>, opts: { fresh?: boolean } = {}): Promise<T> {
+  try {
+    return await withClientOnce(conn, key, fn, opts)
+  } catch (err) {
+    // Only the SDK's own sign-in failure, which comes before the request reaches the tool,
+    // so going again never runs a tool twice.
+    if (!(err instanceof UnauthorizedError) || conn.authType !== 'oauth' || isContextDevOAuth(conn)) throw err
+    await new Promise((resolve) => setTimeout(resolve, REFRESH_RACE_WAIT_MS))
+    const { data } = await loadCredential(conn, key)
+    if (!data.tokens) throw err
+    return withClientOnce(conn, key, fn, opts)
+  }
+}
+
+/** Run something against an upstream, reusing the cached handshake and retrying once if it went stale. */
+async function withClientOnce<T>(conn: ConnRow, key: string, fn: (client: Client) => Promise<T>, opts: { fresh?: boolean } = {}): Promise<T> {
   const { client, reused } = await connectClient(conn, key, opts)
   try {
     return await fn(client)
@@ -1676,6 +1791,8 @@ export async function callConnectionTool(actor: Actor, idOrSlug: string, toolNam
       }
     }
     if (result.isError) ok = false
+    // The upstream took the credentials, so an earlier failure no longer stands.
+    else if (conn.status === 'needs_auth' && conn.credentialMode === 'shared') background(markStatus(conn, 'active', null))
     return await capResult(actor, conn, toolName, result)
   } catch (err) {
     ok = false
