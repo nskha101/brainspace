@@ -17,11 +17,11 @@ Adds the Brainspace MCP server (https://usebrain.space/mcp) and these skills:
 
 ## Install
 
-In Claude (chat, Cowork and the desktop app): Customize > Plugins > Add > Add marketplace, enter `nskha101/brainspace-plugin`, add the Brainspace plugin, and turn on Sync automatically for the marketplace so new versions arrive without doing anything.
+In Claude (chat, Cowork and the desktop app): Customize > Plugins > Add > Add marketplace, enter `nskha101/brainspace`, add the Brainspace plugin, and turn on Sync automatically for the marketplace so new versions arrive without doing anything.
 
 In Claude Code:
 
-    /plugin marketplace add nskha101/brainspace-plugin
+    /plugin marketplace add nskha101/brainspace
     /plugin install brainspace@brainspace
 
 Then run /mcp and sign in to brainspace. To get new versions without doing anything, open /plugin, go to Marketplaces, pick brainspace and choose Enable auto-update.
